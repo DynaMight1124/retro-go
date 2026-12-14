@@ -282,6 +282,7 @@ void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 		*++mem = SWAP32(0xffffff);
 
 		// halted
+		psxGteBusyRefresh(&psxRegs, words);
 		psxRegs.cycle += words;
 		set_event(PSXINT_GPUOTCDMA, 16);
 		return;

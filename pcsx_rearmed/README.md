@@ -7,9 +7,10 @@ not guaranteed.
 
 ## Hardware support
 
-- **ESP32-P4:** the primary supported platform. Lightrec, using GNU Lightning
-  with an RV32 backend, is the default CPU core. An experimental RV32 port of
-  `new_dynarec` is also selectable in Emulator Options.
+- **ESP32-P4:** the primary supported platform. RV32Rec from pcsx-esp32 is
+  the default CPU core. Emulator Options also offers Lightrec, which uses
+  GNU Lightning with an RV32 backend. Both cores use
+  the optimized UNAI renderer with RV32 row routines and P4 vector kernels.
 - **ESP32-S3:** uses the software MIPS interpreter automatically. It has been
   tested to compile and boot games, but performance is generally too low for
   practical gameplay.
@@ -22,7 +23,7 @@ not guaranteed.
   surface; Retro-Go handles display scaling and aspect ratio.
 - NTSC and PAL games, with emulation pacing based on the detected video rate.
 - Built-in HLE BIOS; no external BIOS file is required.
-- Optional stereo sound through Retro-Go, with Fast and Accurate settings.
+- Sound support, with Fast and Accurate settings.
 - Retro-Go save states, cold resume, reset, and screenshots.
 - A shared 128 KiB memory card in slot 1, used by all games.
 - Standard digital PlayStation controls and Retro-Go menus.
@@ -61,9 +62,9 @@ Playstation list. The current launcher lists these formats:
 
 - **CHD (`.chd`):** compressed disc images; the main format used for hardware
   testing.
-- **BIN (`.bin`):** raw disc images. Keep the matching CUE sheet and all track
-  files together. The core looks for a companion CUE sheet when opening a BIN;
-  select the BIN from the launcher.
+- **BIN/CUE (`.cue`):** select the CUE sheet in the launcher. Keep all
+  referenced BIN files with it, using the names listed in the sheet.
+  The emulator keeps the data file open and opens split audio files on demand.
 - **PBP (`.pbp`):** compressed PlayStation disc images supported by the core.
   Compatibility testing is less extensive than for CHD.
 
@@ -115,19 +116,19 @@ Options are saved between launches.
 
 | Option | Default | Behavior |
 | --- | --- | --- |
-| Sound | Off | Enables or disables audio processing/output. Off reduces audio work rather than simply muting the output. |
+| Sound | On | Stereo output runs asynchronously. Off skips mixing and CD audio decoding to reduce CPU load. |
 | Sound quality | Fast | Fast disables SPU interpolation and reverb. Accurate enables them at a higher CPU cost. Output remains 44.1 kHz stereo. |
-| CPU cycle multiplier | 4.0 | Selectable from 2.0 to 4.0 in 0.5 steps. Higher values underclock the emulated CPU and reduce host work. |
-| CPU core (next launch) | Lightrec | P4 only. Selects Lightrec or the experimental RV32 dynarec; restart the game to apply it. |
+| CPU cycle multiplier | 2.0 | Selectable from 2.0 to 4.0 in 0.5 steps. Higher values underclock the emulated CPU. |
+| CPU core (next launch) | RV32Rec | P4 only. Selects Lightrec or RV32Rec. Restart the game to apply it. |
+| Frameskip (next launch) | Auto | Auto spaces skips according to sustained load and skips less when the game produces fewer frames. Off disables skipping. Skip 1 and Skip 2 skip up to one or two renders per rendered update. Each mode keeps the same emulation tick target. |
 
-The CPU cycle multiplier trades emulated CPU timing for speed. **4.0 is a
-performance-oriented default, not a compatibility setting.** If a game has
-physics, animation, or timing problems, try 2.0 first. For example,
-Carmageddon's vehicle physics can break at higher multipliers. Lower values
-can substantially reduce performance.
+The P4 uses threaded GPU rendering with Exact shading. Start with **2.0** for RV32Rec.
+Higher multipliers can help some games, but 4.0 can cause incorrect scenery
+textures and fewer displayed frames in Ridge Racer, and vehicle physics
+problems in Carmageddon. Lightrec uses a fixed two cycles per instruction
+for compiled code.
 
-Lightrec is the recommended P4 core. The RV32 dynarec runs games but remains
-experimental, with game-dependent performance and compatibility. Hold
+RV32Rec falls back to the interpreter if its startup self-test fails. Hold
 **SELECT while launching** to restore Lightrec if an RV32 selection prevents
 you from reaching the menu.
 
@@ -155,19 +156,19 @@ the emulator continues advancing; a high reported total frame rate does not
 necessarily mean that the same number of distinct frames reaches the screen.
 
 Expect slowdowns in demanding 3D scenes and uneven audio when emulation cannot
-keep up. The port has been tested with games including Ridge Racer,
-Destruction Derby, Resident Evil, and PAL Carmageddon, but this is not a
-comprehensive compatibility guarantee.
+keep up. 
 
-Detailed frame and renderer diagnostics are disabled by default. Developers
-can enable `PCSX_PORT_PROFILE` through CMake or use Retro-Go's profiling build
-configuration. RV32 development notes are in [NDRC_RV32.md](NDRC_RV32.md).
 
 ## Credits and license
 
 Thanks to the PCSX and PCSX-ReARMed contributors, including notaz, the
 Lightrec and GNU Lightning projects, and the Retro-Go contributors.
 
-PCSX-ReARMed is distributed under GPLv2; see
+RV32Rec and the P4 UNAI optimizations come from Midworld Kim's
+pcsx-esp32 port. Original port additions are GPL-3.0-or-later. See
+[COPYING.rv32rec](components/pcsx_rearmed/COPYING.rv32rec) and the
+individual source notices.
+
+For the PCSX-ReARMed core, see
 [COPYING](components/pcsx_rearmed/COPYING). Bundled dependencies retain their
 own licenses and copyright notices.

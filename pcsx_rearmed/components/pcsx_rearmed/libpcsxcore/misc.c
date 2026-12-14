@@ -858,7 +858,7 @@ int SaveState(const char *file) {
 	psxHwFreeze(f, 1);
 	psxRcntFreeze(f, 1);
 	mdecFreeze(f, 1);
-#if !defined(DRC_DISABLE) && (!defined(LIGHTREC) || defined(PCSX_DUAL_DYNAREC))
+#if !defined(PCSX_RV32REC) && !defined(DRC_DISABLE) && (!defined(LIGHTREC) || defined(PCSX_DUAL_DYNAREC))
 #ifdef PCSX_DUAL_DYNAREC
 	if (psxIsRv32DynarecSelected())
 #endif
@@ -1047,7 +1047,7 @@ int LoadState(const char *file) {
 		psxCpu->Shutdown();
 		psxCpu->Init();
 	}
-#if !defined(DRC_DISABLE) && (!defined(LIGHTREC) || defined(PCSX_DUAL_DYNAREC))
+#if !defined(PCSX_RV32REC) && !defined(DRC_DISABLE) && (!defined(LIGHTREC) || defined(PCSX_DUAL_DYNAREC))
 #ifdef PCSX_DUAL_DYNAREC
 	if (psxIsRv32DynarecSelected())
 #endif
@@ -1055,7 +1055,7 @@ int LoadState(const char *file) {
 #endif
 #ifdef ESP_PLATFORM
 	/* Lightrec/interpreter do not consume the optional RV32 cache record. */
-#if defined(PCSX_DUAL_DYNAREC)
+#if defined(PCSX_DUAL_DYNAREC) && !defined(PCSX_RV32REC)
 	if (!psxIsRv32DynarecSelected())
 #elif !defined(DRC_DISABLE) && !defined(LIGHTREC)
 	if (0)
@@ -1215,7 +1215,9 @@ const char *get_build_info(void)
 #if defined(__ARM_FEATURE_SVE) && __ARM_FEATURE_SVE
 		"sve "
 #endif
-#if defined(PCSX_DUAL_DYNAREC)
+#if defined(PCSX_RV32REC)
+		"lightrec/rv32rec "
+#elif defined(PCSX_DUAL_DYNAREC)
 		"lightrec/ari64 "
 #elif defined(LIGHTREC)
 		"lightrec "

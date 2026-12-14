@@ -73,10 +73,8 @@ static bool lightrec_failed;
 #ifdef PCSX_PORT_PROFILE
 static u32 hot_loop_pc;
 static u32 hot_loop_count;
-#endif
 static u32 recent_pc[16];
 static u32 recent_pc_pos;
-#ifdef PCSX_PORT_PROFILE
 static bool startup_trace_dumped;
 static u32 execute_call_count;
 static u32 execute_block_call_count;
@@ -112,6 +110,7 @@ static volatile u32 lightrec_execute_target;
 static volatile u32 lightrec_execute_ra;
 static volatile u32 lightrec_execute_sp;
 
+#ifdef PCSX_PORT_PROFILE
 static void lightrec_debug_dump_code(const char *name, u32 base)
 {
 	for (u32 i = 0; i < 32; i += 4) {
@@ -122,23 +121,23 @@ static void lightrec_debug_dump_code(const char *name, u32 base)
 	}
 }
 
+#endif
+
 void lightrec_plugin_debug_poll(void)
 {
-	const struct lightrec_registers *regs;
 	static u32 reported_sequence;
-	u32 sequence, elapsed, live_pc, p;
+	u32 sequence, elapsed, live_pc;
 
 	if (!__atomic_load_n(&lightrec_execute_active, __ATOMIC_ACQUIRE))
 		return;
 
 	sequence = lightrec_execute_sequence;
 	elapsed = (u32)rg_system_timer() - lightrec_execute_since_us;
-	if (elapsed < 500000 || sequence == reported_sequence)
+	if (elapsed < 2000000u || sequence == reported_sequence)
 		return;
 
 	reported_sequence = sequence;
 	live_pc = lightrec_current_pc(lightrec_state);
-	regs = lightrec_get_registers(lightrec_state);
 	RG_LOGE("Lightrec execute stalled: seq=%u elapsed=%u us entry=%08x "
 		"cycle=%u target=%u live=%08x/%u ra=%08x sp=%08x",
 		sequence, elapsed, lightrec_execute_pc,
@@ -147,6 +146,8 @@ void lightrec_plugin_debug_poll(void)
 		lightrec_current_cycle_count(lightrec_state),
 		lightrec_execute_ra, lightrec_execute_sp);
 
+#ifdef PCSX_PORT_PROFILE
+	const struct lightrec_registers *regs = lightrec_get_registers(lightrec_state);
 	/* Read the stalled code once here instead of fetching four opcodes before
 	 * every Lightrec call. The latter significantly perturbs this very hot
 	 * path and obscures the performance of the branch workaround. */
@@ -164,7 +165,7 @@ void lightrec_plugin_debug_poll(void)
 	/* Also snapshot the calls which successfully returned immediately before
 	 * the stall. This distinguishes a bad compiled block from a dispatcher or
 	 * recursive-HLE failure without per-block serial logging. */
-	p = recent_pc_pos;
+	u32 p = recent_pc_pos;
 	for (u32 i = 0; i < 16; i += 4) {
 		u32 p0 = recent_pc[(p + i + 0) & 15];
 		u32 p1 = recent_pc[(p + i + 1) & 15];
@@ -175,6 +176,7 @@ void lightrec_plugin_debug_poll(void)
 			p0, intFakeFetch(p0), p1, intFakeFetch(p1),
 			p2, intFakeFetch(p2), p3, intFakeFetch(p3));
 	}
+#endif
 }
 #endif
 
@@ -721,9 +723,7 @@ static int lightrec_plugin_init(void)
 #ifdef PCSX_PORT_PROFILE
 	hot_loop_pc = 0;
 	hot_loop_count = 0;
-#endif
 	recent_pc_pos = 0;
-#ifdef PCSX_PORT_PROFILE
 	startup_trace_dumped = false;
 	execute_call_count = 0;
 	execute_block_call_count = 0;
@@ -798,9 +798,7 @@ static void lightrec_plugin_reset(void)
 #ifdef PCSX_PORT_PROFILE
 	hot_loop_pc = 0;
 	hot_loop_count = 0;
-#endif
 	recent_pc_pos = 0;
-#ifdef PCSX_PORT_PROFILE
 	startup_trace_dumped = false;
 	execute_call_count = 0;
 	execute_block_call_count = 0;
@@ -896,7 +894,9 @@ static bool lightrec_plugin_execute_internal(bool single_block)
 
 	old_pc = psxRegs.pc;
 	old_cycle = psxRegs.cycle;
+#ifdef PCSX_PORT_PROFILE
 	recent_pc[recent_pc_pos++ & 15] = old_pc;
+#endif
 	sync_to_lightrec(regs);
 	lightrec_reset_cycle_count(lightrec_state, old_cycle);
 
@@ -1094,4 +1094,7 @@ R3000Acpu psxRec = {
 	lightrec_plugin_notify,
 	lightrec_plugin_apply_config,
 	lightrec_plugin_shutdown,
+#ifdef PCSX_RV32REC
+	NULL,
+#endif
 };

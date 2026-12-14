@@ -47,11 +47,23 @@
 
 
 rg_surface_t *display_surface = NULL;
+extern rg_surface_t *pcsx_create_surface(int w, int h);
 static rg_app_t *app;
-static bool sound_enabled = false;
+static bool sound_enabled = true;
 static bool sound_fast_mode = true;
-static int cycle_multiplier = 400;
+enum { DEFAULT_CYCLE_MULTIPLIER = 200 };
+static int cycle_multiplier = DEFAULT_CYCLE_MULTIPLIER;
+enum { FRAME_SKIP_OFF, FRAME_SKIP_AUTO, FRAME_SKIP_ONE, FRAME_SKIP_TWO, FRAME_SKIP_COUNT };
+static int frame_skip_mode = FRAME_SKIP_AUTO;
 #ifdef PCSX_DUAL_DYNAREC
+#ifdef PCSX_RV32REC
+#include "../components/pcsx_rearmed/rv32rec/rv32rec.h"
+#define RV32_NAME "RV32Rec"
+#define DEFAULT_CPU_RV32 1
+#else
+#define RV32_NAME "RV32 dynarec"
+#define DEFAULT_CPU_RV32 0
+#endif
 static bool cpu_use_rv32 = false;
 static bool cpu_use_rv32_active = false;
 #endif
@@ -60,7 +72,11 @@ static const char *const SETTING_SOUND_ENABLED = "SoundEnabled";
 static const char *const SETTING_SOUND_QUALITY = "SoundFast";
 static const char *const SETTING_CYCLE_MULTIPLIER = "CycleMultiplier";
 #ifdef PCSX_DUAL_DYNAREC
+#ifdef PCSX_RV32REC
+static const char *const SETTING_CPU_CORE = "CpuRV32Rec";
+#else
 static const char *const SETTING_CPU_CORE = "CpuCoreRv32";
+#endif
 #endif
 
 extern struct rearmed_cbs pl_rearmed_cbs;
@@ -71,6 +87,8 @@ extern void SysReset(void);
 extern unsigned short in_keystate[8];
 extern unsigned int frame_counter;
 extern uint64_t retrogo_display_wait_us;
+extern uint64_t retrogo_audio_wait_us;
+extern void retrogo_audio_drain(void);
 
 static void report_memory_card_error(void)
 {
@@ -79,10 +97,12 @@ static void report_memory_card_error(void)
         rg_gui_alert(_("Memory card error"), message);
 }
 #ifdef PCSX_PORT_PROFILE
-extern volatile uint32_t retrogo_vout_flip_count;
 extern void builtin_GPUgetProfile(uint64_t *render_us, uint64_t *scanout_us,
                                  uint32_t *render_calls,
                                  uint32_t *scanout_calls);
+#endif
+#ifdef PCSX_PORT_PROFILE
+extern volatile uint32_t retrogo_vout_flip_count;
 #endif
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
 #ifdef PCSX_NDRC_RV32_FULL_CORE
@@ -114,8 +134,12 @@ extern void renderer_get_profile(uint64_t group_cycles[12],
                                  uint32_t group_calls[12]);
 extern void renderer_get_ft4_profile(uint16_t cf[3], uint64_t cycles[3],
                                      uint32_t calls[3], uint32_t *overflow);
+#endif
+#ifdef PCSX_PORT_PROFILE
 extern void gpu_async_get_profile(uint64_t wait_us[3],
                                   uint32_t wait_calls[3]);
+#endif
+#ifdef PCSX_PORT_PROFILE
 extern void builtin_GPUgetChainProfile(uint64_t *parse_cycles,
                                        uint32_t *nodes,
                                        uint32_t *words,
@@ -194,6 +218,7 @@ static void event_handler(int event, void *arg)
             rg_task_yield();
         rg_display_submit(display_surface, 0);
     } else if (event == RG_EVENT_SHUTDOWN) {
+        retrogo_audio_drain();
         rg_audio_set_mute(true);
         if (core_ready) {
             SaveMcd(Config.Mcd1, Mcd1Data, 0, MCD_SIZE);
@@ -288,12 +313,24 @@ static rg_gui_event_t cpu_core_cb(rg_gui_option_t *option,
         cpu_use_rv32 = !cpu_use_rv32;
         rg_settings_set_number(NS_APP, SETTING_CPU_CORE, cpu_use_rv32);
         RG_LOGI("CPU core changed to %s (applies next launch)",
-                cpu_use_rv32 ? "RV32 dynarec" : "Lightrec");
+                cpu_use_rv32 ? RV32_NAME : "Lightrec");
     }
-    strcpy(option->value, cpu_use_rv32 ? _("RV32 dynarec") : _("Lightrec"));
+    strcpy(option->value, cpu_use_rv32 ? _(RV32_NAME) : _("Lightrec"));
     return RG_DIALOG_VOID;
 }
 #endif
+
+static rg_gui_event_t frame_skip_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    const char *labels[] = {_("Off"), _("Auto"), _("Skip 1"), _("Skip 2")};
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT) {
+        int delta = event == RG_DIALOG_NEXT ? 1 : -1;
+        frame_skip_mode = (frame_skip_mode + delta + FRAME_SKIP_COUNT) % FRAME_SKIP_COUNT;
+        rg_settings_set_number(NS_APP, "FrameSkip", frame_skip_mode);
+    }
+    strcpy(option->value, labels[frame_skip_mode]);
+    return RG_DIALOG_VOID;
+}
 
 static void options_handler(rg_gui_option_t *dest)
 {
@@ -303,6 +340,8 @@ static void options_handler(rg_gui_option_t *dest)
             RG_DIALOG_FLAG_NORMAL, &sound_quality_cb};
     *dest++ = (rg_gui_option_t){0, _("CPU cycle multiplier"), "-",
             RG_DIALOG_FLAG_NORMAL, &cycle_multiplier_cb};
+    *dest++ = (rg_gui_option_t){0, _("Frameskip (next launch)"), "-",
+            RG_DIALOG_FLAG_NORMAL, &frame_skip_cb};
 #ifdef PCSX_DUAL_DYNAREC
     *dest++ = (rg_gui_option_t){0, _("CPU core (next launch)"), "-",
             RG_DIALOG_FLAG_NORMAL, &cpu_core_cb};
@@ -436,7 +475,10 @@ void emu_task(void *pvParameters) {
 #ifdef PCSX_DUAL_DYNAREC
     cpu_use_rv32_active = cpu_use_rv32;
     psxSelectRv32Dynarec(cpu_use_rv32_active);
-    RG_LOGI("CPU core: %s", cpu_use_rv32_active ? "RV32 dynarec" : "Lightrec");
+#ifdef PCSX_P4_UNAI
+    RG_LOGI("GPU: optimized UNAI RV32, Exact");
+#endif
+    RG_LOGI("CPU core: %s", cpu_use_rv32_active ? RV32_NAME : "Lightrec");
 #elif defined(PCSX_NDRC_RV32_FULL_CORE)
     RG_LOGI("CPU core: RV32 dynarec");
 #else
@@ -466,6 +508,13 @@ void emu_task(void *pvParameters) {
     RG_LOGI("Initializing core...");
     if (psxInit() != 0) RG_PANIC("psxInit failed");
     
+    const int active_frame_skip = frame_skip_mode;
+    static const int gpu_skip_values[] = {0, -1, 1, 2};
+    pl_rearmed_cbs.frameskip = gpu_skip_values[active_frame_skip];
+    RG_LOGI("CPU cycle multiplier: %d.%d", cycle_multiplier / 100, (cycle_multiplier / 10) % 10);
+    pl_rearmed_cbs.fskip_force = pl_rearmed_cbs.fskip_advice = 0;
+    RG_LOGI("Frameskip: %s", (const char *[]){"Off", "Auto", "Skip 1", "Skip 2"}[active_frame_skip]);
+
     RG_LOGI("Opening plugins...");
     if (OpenPlugins() == -1) RG_PANIC("OpenPlugins failed");
 
@@ -475,11 +524,6 @@ void emu_task(void *pvParameters) {
     
     RG_LOGI("Resetting core...");
     SysReset();
-
-    /* Preserve the tested GPU policy: do not discard guest render updates
-     * merely because the host cannot reach the console's VBlank rate. */
-    pl_rearmed_cbs.frameskip = -1;
-    pl_rearmed_cbs.fskip_force = pl_rearmed_cbs.fskip_advice = 0;
 
     RG_LOGI("Loading CDROM EXE from %s...", app->romPath);
     if (LoadCdrom() != 0)
@@ -564,8 +608,17 @@ void emu_task(void *pvParameters) {
     }
     report_memory_card_error();
     next_frame_deadline = rg_system_timer() + app->frameTime;
+    int64_t average_work_us = app->frameTime;
+    int flip_ticks = 0, skip_credit = 0;
+    pl_rearmed_cbs.fskip_dirty = 0;
 
     RG_LOGI("Emulation loop starting at PC: 0x%08x", (unsigned int)psxRegs.pc);
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+    RG_LOGI("P4 L2=%u KiB, line=%u B, internal free=%u KiB, largest=%u KiB",
+            (unsigned)CONFIG_CACHE_L2_CACHE_SIZE / 1024, (unsigned)CONFIG_CACHE_L2_CACHE_LINE_SIZE,
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024,
+            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
+#endif
 
 #ifdef PCSX_PORT_PROFILE
     int frame_count = 0;
@@ -573,18 +626,21 @@ void emu_task(void *pvParameters) {
 #endif
     while (true) {
         int64_t start_time = rg_system_timer();
-        int64_t audio_busy_start = rg_audio_get_counters().busyTime;
+        uint64_t audio_wait_start = retrogo_audio_wait_us;
         uint64_t display_wait_start = retrogo_display_wait_us;
 
         uint32_t joystick = rg_input_read_gamepad();
         if (joystick & (RG_KEY_MENU | RG_KEY_OPTION)) {
             in_keystate[0] = 0;
+            retrogo_audio_drain();
             if (joystick & RG_KEY_MENU)
                 rg_gui_game_menu();
             else
                 rg_gui_options_menu();
             pl_rearmed_cbs.fskip_force = pl_rearmed_cbs.fskip_advice = 0;
             next_frame_deadline = rg_system_timer() + app->frameTime;
+            average_work_us = app->frameTime;
+            flip_ticks = skip_credit = pl_rearmed_cbs.fskip_dirty = 0;
             continue;
         }
 
@@ -609,6 +665,18 @@ void emu_task(void *pvParameters) {
          * register sync and C transition for every guest branch block. */
         psxRegs.stop = 0;
         psxCpu->Execute(&psxRegs);
+#ifdef PCSX_RV32REC
+        if (cpu_use_rv32_active) {
+            static unsigned check_frames;
+            if (++check_frames == 60) {
+                uint32_t used, size, flushes, drops, compiles;
+                rv32rec_code_usage(&used, &size, &flushes, &drops, &compiles);
+                RG_LOGI("RV32Rec after 60 frames: %u compiles, %u/%u KiB, %u flushes, %u evictions",
+                        (unsigned)compiles, (unsigned)(used / 1024), (unsigned)(size / 1024),
+                        (unsigned)flushes, (unsigned)drops);
+            }
+        }
+#endif
 
 #if defined(CONFIG_IDF_TARGET_ESP32P4) && defined(PCSX_NDRC_RV32_FULL_CORE)
         if (!diff_page_failed && diff_replay_frame < diff_reference_frames) {
@@ -655,7 +723,7 @@ void emu_task(void *pvParameters) {
 #endif
 
         int64_t elapsed_us = rg_system_timer() - start_time;
-        int64_t wait_us = rg_audio_get_counters().busyTime - audio_busy_start +
+        int64_t wait_us = (int64_t)(retrogo_audio_wait_us - audio_wait_start) +
             (int64_t)(retrogo_display_wait_us - display_wait_start);
         int64_t busy_us = elapsed_us > wait_us ? elapsed_us - wait_us : 0;
 #ifdef PCSX_PORT_PROFILE
@@ -689,7 +757,13 @@ void emu_task(void *pvParameters) {
             builtin_GPUgetProfile(&gpu_render_us, &gpu_scanout_us,
                                   &gpu_render_calls, &gpu_scanout_calls);
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
-#ifdef PCSX_DUAL_DYNAREC
+#ifdef PCSX_RV32REC
+            if (cpu_use_rv32_active) {
+                gte_cycles = gte_calls = gte_no_flags_calls = 0;
+                memset(gte_opcode_cycles, 0, sizeof(gte_opcode_cycles));
+                memset(gte_opcode_calls, 0, sizeof(gte_opcode_calls));
+            } else
+#elif defined(PCSX_DUAL_DYNAREC)
             if (cpu_use_rv32_active)
                 rv32_plugin_get_profile(&gte_cycles, &gte_calls,
                                         &gte_no_flags_calls,
@@ -712,6 +786,7 @@ void emu_task(void *pvParameters) {
                     }
                 }
             }
+#ifndef PCSX_P4_UNAI
             renderer_get_profile(renderer_group_cycles,
                                  renderer_group_calls);
             for (uint32_t group = 0; group < 12; group++) {
@@ -728,6 +803,15 @@ void emu_task(void *pvParameters) {
             }
             renderer_get_ft4_profile(ft4_cf, ft4_cycles, ft4_calls,
                                      &ft4_overflow);
+#else
+            memset(renderer_group_cycles, 0, sizeof(renderer_group_cycles));
+            memset(renderer_group_calls, 0, sizeof(renderer_group_calls));
+            memset(ft4_cf, 0, sizeof(ft4_cf));
+            memset(ft4_cycles, 0, sizeof(ft4_cycles));
+            memset(ft4_calls, 0, sizeof(ft4_calls));
+            ft4_overflow = 0;
+            renderer_top[0] = renderer_top[1] = renderer_top[2] = 0;
+#endif
             gpu_async_get_profile(async_wait_us, async_wait_calls);
             builtin_GPUgetChainProfile(&gpu_chain_parse_cycles,
                                        &gpu_chain_nodes,
@@ -836,18 +920,43 @@ void emu_task(void *pvParameters) {
         rg_system_tick(busy_us);
         report_memory_card_error();
 
-        /* app->frameTime also follows Retro-Go's speed control. Catch up
-         * after an occasional slow compile, but reset the deadline after a
-         * menu or a longer stall instead of running a burst of late frames. */
         int frame_time_us = app->frameTime;
-        int64_t now = rg_system_timer();
-        if (now - next_frame_deadline > (int64_t)frame_time_us * 3) {
-            next_frame_deadline = now + frame_time_us;
-        } else {
-            if (now < next_frame_deadline)
-                rg_usleep((uint32_t)(next_frame_deadline - now));
-            next_frame_deadline += frame_time_us;
+        if (active_frame_skip == FRAME_SKIP_AUTO) {
+            /* Ignore audio pacing and bound the effect of isolated stalls.
+             * gpulib sets dirty when it consumes advice at a game flip.
+             * Accumulate fractional skips per flip, not per PSX vblank. */
+            int sample = busy_us > 2 * frame_time_us ? 2 * frame_time_us : (int)busy_us;
+            average_work_us += (sample - average_work_us) / 16;
+            int excess = (int)average_work_us - frame_time_us - frame_time_us / 32;
+            if (flip_ticks < 4)
+                flip_ticks++;
+            if (excess <= 0 || app->frameskip < 1 || flip_ticks >= 4 ||
+                (flip_ticks == 3 && !pl_rearmed_cbs.fskip_dirty)) {
+                skip_credit = 0;
+                pl_rearmed_cbs.fskip_advice = 0;
+            }
+            else if (pl_rearmed_cbs.fskip_dirty) {
+                /* At most 1 in 3, 6 or 9 for games flipping every
+                 * 1, 2 or 3 ticks. Keep slower updates intact. */
+                int limit = frame_time_us / (3 * flip_ticks);
+                skip_credit += excess < limit ? excess : limit;
+                pl_rearmed_cbs.fskip_advice = skip_credit >= frame_time_us;
+                if (pl_rearmed_cbs.fskip_advice)
+                    skip_credit -= frame_time_us;
+            }
+            if (pl_rearmed_cbs.fskip_dirty) {
+                pl_rearmed_cbs.fskip_dirty = 0;
+                flip_ticks = 0;
+            }
         }
+
+        /* Keep the regional tick rate, with bounded catch-up after stalls. */
+        int64_t now = rg_system_timer();
+        if (now < next_frame_deadline)
+            rg_usleep((uint32_t)(next_frame_deadline - now));
+        else if (now - next_frame_deadline > frame_time_us / 4)
+            next_frame_deadline = now - frame_time_us / 4;
+        next_frame_deadline += frame_time_us;
     }
 }
 
@@ -868,11 +977,14 @@ void app_main(void) {
     });
 
     sound_enabled = rg_settings_get_number(NS_APP,
-                                            SETTING_SOUND_ENABLED, 0) != 0;
+                                            SETTING_SOUND_ENABLED, 1) != 0;
+    frame_skip_mode = rg_settings_get_number(NS_APP, "FrameSkip", FRAME_SKIP_AUTO);
+    if (frame_skip_mode < 0 || frame_skip_mode >= FRAME_SKIP_COUNT)
+        frame_skip_mode = FRAME_SKIP_AUTO;
     sound_fast_mode = rg_settings_get_number(NS_APP,
                                               SETTING_SOUND_QUALITY, 1) != 0;
 #ifdef PCSX_DUAL_DYNAREC
-    cpu_use_rv32 = rg_settings_get_number(NS_APP, SETTING_CPU_CORE, 0) != 0;
+    cpu_use_rv32 = rg_settings_get_number(NS_APP, SETTING_CPU_CORE, DEFAULT_CPU_RV32) != 0;
     if (cpu_use_rv32 && (rg_input_read_gamepad() & RG_KEY_SELECT)) {
         cpu_use_rv32 = false;
         rg_settings_set_number(NS_APP, SETTING_CPU_CORE, 0);
@@ -888,13 +1000,13 @@ void app_main(void) {
     }
 #endif
     cycle_multiplier = rg_settings_get_number(NS_APP,
-                                               SETTING_CYCLE_MULTIPLIER, 400);
+                                               SETTING_CYCLE_MULTIPLIER, DEFAULT_CYCLE_MULTIPLIER);
     if (cycle_multiplier < 200 || cycle_multiplier > 400
         || cycle_multiplier % 50 != 0)
-        cycle_multiplier = 400;
+        cycle_multiplier = DEFAULT_CYCLE_MULTIPLIER;
 
     RG_LOGI("Starting PCSX-ReARMed for retro-go...");
-    display_surface = rg_surface_create(320, 240, RG_PIXEL_565_LE, 0);
+    display_surface = pcsx_create_surface(320, 240);
     if (!display_surface)
         RG_PANIC("Display surface allocation failed");
 

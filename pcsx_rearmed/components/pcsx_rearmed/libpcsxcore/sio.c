@@ -74,7 +74,7 @@ static unsigned int mcdst, rdwr;
 static unsigned char adrH, adrL;
 static unsigned int padst;
 
-CORE_BSS_ATTR char Mcd1Data[MCD_SIZE], Mcd2Data[MCD_SIZE];
+EXT_RAM_BSS_ATTR char Mcd1Data[MCD_SIZE], Mcd2Data[MCD_SIZE];
 char McdDisable[2];
 
 // clk cycle byte

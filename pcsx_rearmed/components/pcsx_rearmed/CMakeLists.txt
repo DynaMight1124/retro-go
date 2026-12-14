@@ -72,6 +72,8 @@ set(COMPONENT_SRCS
     "retro_go_stubs.c"
 )
 
+option(PCSX_RV32REC "Use Midworld RV32Rec in the experimental P4 slot" ON)
+option(PCSX_P4_UNAI "Use optimized RV32 UNAI on P4" ON)
 set(PCSX_NDRC_RV32_DEFAULT OFF)
 option(PCSX_DUAL_DYNAREC "Include Lightrec and the experimental RV32 core in the P4 app" ON)
 # The old single-core RV32 build remains available for isolated diagnostics.
@@ -101,7 +103,13 @@ if(CONFIG_IDF_TARGET_ESP32P4)
     if(PCSX_NDRC_RV32_SELFTEST OR PCSX_NDRC_RV32_FULL_CORE OR PCSX_DUAL_DYNAREC)
         list(APPEND COMPONENT_SRCS "libpcsxcore/new_dynarec/rv32/esp32p4.c")
     endif()
-    if(PCSX_NDRC_RV32_FULL_CORE OR PCSX_DUAL_DYNAREC)
+    if(PCSX_DUAL_DYNAREC AND PCSX_RV32REC)
+        set(REC_SRC rv32rec/rv32rec.c rv32rec/rv32rec_gen.c rv32rec/rv32rec_decode.c
+            rv32rec/rv32rec_esp.c rv32rec/rv32rec_rvc.c rv32rec/rv32rec_gte.c rv32rec/frame.S)
+        list(APPEND COMPONENT_SRCS ${REC_SRC})
+        set_source_files_properties(${REC_SRC} PROPERTIES COMPILE_DEFINITIONS
+            "RV32REC;PCSX_CPU0_STACK_REGS;RV32REC_CODE_KB=4096")
+    elseif(PCSX_NDRC_RV32_FULL_CORE OR PCSX_DUAL_DYNAREC)
         list(APPEND COMPONENT_SRCS
             "libpcsxcore/new_dynarec/new_dynarec.c"
             "libpcsxcore/new_dynarec/emu_if.c"
@@ -163,9 +171,28 @@ if(CONFIG_IDF_TARGET_ESP32P4)
     )
 endif()
 
+if(CONFIG_IDF_TARGET_ESP32P4 AND PCSX_P4_UNAI)
+    list(REMOVE_ITEM COMPONENT_SRCS "plugins/gpu_unai/gpulib_if.cpp")
+    set(UNAI_SRC unai/unai_poly.c unai/unai_sprite.c unai/unai_fill.c unai/scanout.S
+        unai/unai_poly_rows.S unai/unai_poly_rows_il.S unai/unai_poly_gt.S unai/unai_poly_gt_il.S
+        unai/unai_poly_esp_pie.S unai/unai_poly_lit8_pie.S unai/unai_poly_esp_pie_b0.S
+        plugins/gpu_unai_p4/gpulib_if.cpp)
+    list(APPEND COMPONENT_SRCS ${UNAI_SRC})
+    set_source_files_properties(${UNAI_SRC} PROPERTIES
+        COMPILE_DEFINITIONS "PCSX_UNAI_FAST_SPRITES;PCSX_UNAI_FAST_POLYS;PCSX_UNAI_FAST_FILL;PCSX_UNAI_ROWS_ASM;PCSX_UNAI_PIE"
+        COMPILE_OPTIONS "-march=rv32imafc_zicsr_zifencei_xesppie"
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/unai")
+endif()
+
 set(COMPONENT_REQUIRES "retro-go" "esp_mm" "pthread")
 
 register_component()
+if(CONFIG_IDF_TARGET_ESP32P4 AND PCSX_RV32REC AND PCSX_DUAL_DYNAREC)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC PCSX_RV32REC=1)
+endif()
+if(CONFIG_IDF_TARGET_ESP32P4 AND PCSX_P4_UNAI)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC PCSX_P4_UNAI=1)
+endif()
 
 # libpcsxcore's plugin API uses names such as SPUinit as function-pointer
 # typedefs.  Build the statically linked dfsound entry points under the same

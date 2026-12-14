@@ -45,6 +45,7 @@
 #include <time.h>
 
 #include <libchdr/chd.h>
+#include "../../../port_memory.h"
 #include <libchdr/cdrom.h>
 #include <libchdr/flac.h>
 #include <libchdr/huffman.h>
@@ -684,7 +685,7 @@ static chd_error cdlz_codec_init(void* codec, uint32_t hunkbytes)
 	cdlz_codec_data* cdlz = (cdlz_codec_data*) codec;
 
 	/* allocate buffer */
-	cdlz->buffer = (uint8_t*)malloc(sizeof(uint8_t) * hunkbytes);
+	cdlz->buffer = (uint8_t*)pcsx_cold_alloc(sizeof(uint8_t) * hunkbytes);
 	if (cdlz->buffer == NULL)
 		return CHDERR_OUT_OF_MEMORY;
 
@@ -788,7 +789,7 @@ static chd_error cdzl_codec_init(void *codec, uint32_t hunkbytes)
 	if (hunkbytes % CD_FRAME_SIZE != 0)
 		return CHDERR_CODEC_ERROR;
 
-	cdzl->buffer = (uint8_t*)malloc(sizeof(uint8_t) * hunkbytes);
+	cdzl->buffer = (uint8_t*)pcsx_cold_alloc(sizeof(uint8_t) * hunkbytes);
 	if (cdzl->buffer == NULL)
 		return CHDERR_OUT_OF_MEMORY;
 
@@ -1007,7 +1008,7 @@ static chd_error cdfl_codec_init(void *codec, uint32_t hunkbytes)
 	if (hunkbytes % CD_FRAME_SIZE != 0)
 		return CHDERR_CODEC_ERROR;
 
-	cdfl->buffer = (uint8_t*)malloc(sizeof(uint8_t) * hunkbytes);
+	cdfl->buffer = (uint8_t*)pcsx_cold_alloc(sizeof(uint8_t) * hunkbytes);
 	if (cdfl->buffer == NULL)
 		return CHDERR_OUT_OF_MEMORY;
 
@@ -1161,7 +1162,7 @@ static chd_error cdzs_codec_init(void* codec, uint32_t hunkbytes)
 	cdzs_codec_data* cdzs = (cdzs_codec_data*) codec;
 
 	/* allocate buffer */
-	cdzs->buffer = (uint8_t*)malloc(sizeof(uint8_t) * hunkbytes);
+	cdzs->buffer = (uint8_t*)pcsx_cold_alloc(sizeof(uint8_t) * hunkbytes);
 	if (cdzs->buffer == NULL)
 		return CHDERR_OUT_OF_MEMORY;
 
@@ -1649,7 +1650,7 @@ static chd_error decompress_v5_map(chd_file* chd, chd_header* header)
 		if ((header->mapoffset + rawmapsize) >= chd->file_size || (header->mapoffset + rawmapsize) < header->mapoffset)
 			return CHDERR_INVALID_FILE;
 
-		header->rawmap = (uint8_t*)malloc(rawmapsize);
+		header->rawmap = (uint8_t*)pcsx_cold_alloc(rawmapsize);
 		if (header->rawmap == NULL)
 			return CHDERR_OUT_OF_MEMORY;
 		core_fseek(chd->file, header->mapoffset, SEEK_SET);
@@ -1676,7 +1677,7 @@ static chd_error decompress_v5_map(chd_file* chd, chd_header* header)
 	core_fseek(chd->file, header->mapoffset + 16, SEEK_SET);
 	result = core_fread(chd->file, compressed_ptr, mapbytes);
 	bitbuf = create_bitstream(compressed_ptr, sizeof(uint8_t) * mapbytes);
-	header->rawmap = (uint8_t*)malloc(rawmapsize);
+	header->rawmap = (uint8_t*)pcsx_cold_alloc(rawmapsize);
 	if (header->rawmap == NULL)
 	{
 		free(compressed_ptr);
@@ -1935,8 +1936,8 @@ CHD_EXPORT chd_error chd_open_core_file(core_file *file, int mode, chd_file *par
 
 #ifdef NEED_CACHE_HUNK
 	/* allocate and init the hunk cache */
-	newchd->cache = (uint8_t *)malloc(newchd->header.hunkbytes);
-	newchd->compare = (uint8_t *)malloc(newchd->header.hunkbytes);
+	newchd->cache = (uint8_t *)pcsx_cold_alloc(newchd->header.hunkbytes);
+	newchd->compare = (uint8_t *)pcsx_cold_alloc(newchd->header.hunkbytes);
 	if (newchd->cache == NULL || newchd->compare == NULL)
 		EARLY_EXIT(err = CHDERR_OUT_OF_MEMORY);
 	newchd->cachehunk = ~0;
@@ -1944,7 +1945,7 @@ CHD_EXPORT chd_error chd_open_core_file(core_file *file, int mode, chd_file *par
 #endif
 
 	/* allocate the temporary compressed buffer */
-	newchd->compressed = (uint8_t *)malloc(newchd->header.hunkbytes);
+	newchd->compressed = (uint8_t *)pcsx_cold_alloc(newchd->header.hunkbytes);
 	if (newchd->compressed == NULL)
 		EARLY_EXIT(err = CHDERR_OUT_OF_MEMORY);
 

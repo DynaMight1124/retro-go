@@ -2136,13 +2136,17 @@ void
 jit_flush(void *fptr, void *tptr)
 {
 #if defined(ESP_PLATFORM)
-    /* P4 hardware requires strict 64-byte alignment. 
-       To be absolutely safe, we'll sync the entire range rounded to 64-byte boundaries. */
+    /* Cover complete cache lines on the executable PSRAM mapping. */
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+    const uintptr_t mask = CONFIG_CACHE_L2_CACHE_LINE_SIZE - 1;
+#else
+    const uintptr_t mask = 63;
+#endif
     uintptr_t start = (uintptr_t)fptr;
     uintptr_t end = (uintptr_t)tptr;
     
-    uintptr_t aligned_start = start & ~0x3F;
-    uintptr_t aligned_end = (end + 0x3F) & ~0x3F;
+    uintptr_t aligned_start = start & ~mask;
+    uintptr_t aligned_end = (end + mask) & ~mask;
     size_t aligned_size = aligned_end - aligned_start;
 
     if (aligned_size > 0) {

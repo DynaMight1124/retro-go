@@ -27,6 +27,7 @@
 #include "registers.h"
 #include "out.h"
 #include "spu_config.h"
+#include "../../port_memory.h"
 #include "spu.h"
 
 #ifdef __arm__
@@ -1307,7 +1308,7 @@ void ClearWorkingState(void)
 // SETUPSTREAMS: init most of the spu buffers
 static void SetupStreams(void)
 { 
- spu.pSpuBuffer = (unsigned char *)malloc(32768);      // alloc mixing buffer
+ spu.pSpuBuffer = (unsigned char *)pcsx_cold_alloc(32768);      // alloc mixing buffer
  spu.SSumLR = calloc(NSSIZE * 2, sizeof(spu.SSumLR[0]));
 
  spu.XAStart = malloc(44100 * sizeof(uint32_t));       // alloc xa buffer

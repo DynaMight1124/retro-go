@@ -382,6 +382,10 @@ void MTC2(struct psxCP2Regs *regs, u32 value, int reg) {
 }
 
 void CTC2(struct psxCP2Regs *regs, u32 value, int reg) {
+#ifdef PCSX_RV32REC
+	extern void rv32rec_gte_ctc2(int);
+	rv32rec_gte_ctc2(reg);
+#endif
 	switch (reg) {
 		case 4:
 		case 12:

@@ -52,7 +52,7 @@
 //#define CDR_LOG_CMD
 //#define CDR_LOG_CMD_ACK
 
-#include <esp_heap_caps.h>
+#include "../port_memory.h"
 
 struct cdr_struct {
 	// unused members maintain savesate compatibility
@@ -130,9 +130,9 @@ struct cdr_struct {
 	u8 AttenuatorRightToRightT, AttenuatorRightToLeftT;
 };
 
-static struct cdr_struct cdr;
+static PCSX_COLD_BSS struct cdr_struct cdr;
 
-alignas(64) static s16 read_buf[CD_FRAMESIZE_RAW_ALIGNED / 2];
+alignas(64) static PCSX_COLD_BSS s16 read_buf[CD_FRAMESIZE_RAW_ALIGNED / 2];
 
 struct SubQ {
 	char res0[12];
@@ -535,6 +535,12 @@ static void UpdateSubq(const u8 *time)
 		cdr.subq.Absolute[0], cdr.subq.Absolute[1], cdr.subq.Absolute[2]);
 }
 
+static int cdda_report_due(void)
+{
+	return (cdr.Mode & MODE_REPORT) && !cdr.ReportDelay &&
+		((cdr.subq.Absolute[2] & 0x0f) == 0 || cdr.FastForward || cdr.FastBackward);
+}
+
 static void cdrPlayInterrupt_Autopause()
 {
 	u32 abs_lev_max = 0;
@@ -552,8 +558,7 @@ static void cdrPlayInterrupt_Autopause()
 		SetPlaySeekRead(cdr.StatP, 0);
 		cdr.DriveState = DRIVESTATE_PAUSED;
 	}
-	else if ((cdr.Mode & MODE_REPORT) && !cdr.ReportDelay &&
-		 ((cdr.subq.Absolute[2] & 0x0f) == 0 || cdr.FastForward || cdr.FastBackward))
+	else if (cdda_report_due())
 	{
 		SetResultSize(8);
 		cdr.Result[0] = cdr.StatP;
@@ -718,7 +723,9 @@ void cdrPlayReadInterrupt(void)
 		cdr.TrackChanged = TRUE;
 		cdr.DriveState = DRIVESTATE_PAUSED;
 	}
-	else {
+	/* Sound off: keep the CD clock and subchannel running. Only a
+	 * pending level report still needs PCM from the disc image. */
+	else if (!Config.Cdda || (!cdr.IrqStat && cdda_report_due())) {
 		cdra_readCDDA(cdr.SetSectorPlay, read_buf);
 	}
 
@@ -731,7 +738,8 @@ void cdrPlayReadInterrupt(void)
 	}
 
 	msfiAdd(cdr.SetSectorPlay, 1);
-	cdra_prefetch(cdr.SetSectorPlay[0], cdr.SetSectorPlay[1], cdr.SetSectorPlay[2], 1);
+	if (!Config.Cdda)
+		cdra_prefetch(cdr.SetSectorPlay[0], cdr.SetSectorPlay[1], cdr.SetSectorPlay[2], 1);
 
 	// update for CdlGetlocP/autopause
 	generate_subq(cdr.SetSectorPlay);
@@ -1764,6 +1772,7 @@ void psxDma3(u32 madr, u32 bcr, u32 chcr) {
 			}
 			else {
 				// halted
+				psxGteBusyRefresh(&psxRegs, cycles - 20);
 				psxRegs.cycle += cycles - 20;
 			}
 			if (canDoTurbo() && cdr.Reading && cdr.FifoOffset >= 2048)

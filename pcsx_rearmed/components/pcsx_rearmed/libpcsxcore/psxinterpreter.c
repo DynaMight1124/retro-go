@@ -32,6 +32,7 @@
 #include <stddef.h>
 #include <assert.h>
 #include "../include/compiler_features.h"
+#include "../port_memory.h"
 
 // these may cause issues: because of poor timing we may step
 // on instructions that real hardware would never reach
@@ -193,7 +194,7 @@ static u32 INT_ATTR fetchNoCache(psxRegisters *regs, const uintptr_t *memRLUT, u
 Formula One 2001 :
 Use old CPU cache code when the RAM location is updated with new code (affects in-game racing)
 */
-static struct cache_entry {
+static PCSX_COLD_BSS struct cache_entry {
 	u32 tag;
 	u32 data[4];
 } ICache[256];
@@ -246,8 +247,16 @@ static inline void addCycle(psxRegisters *regs)
 	// 8: 8x Speedup (Aggressive).
 	// 12+: Max Speed (Likely to cause logic timing issues).
 	static int skip = 0;
-	if (++skip < 4) return;
-	skip = 0;
+#ifdef PCSX_RV32REC
+	/* RV32Rec charges every guest instruction. Its interpreter exits and
+	 * startup reference must use the same cycle accounting. */
+	if (!psxIsRv32DynarecSelected())
+#endif
+	{
+		if (++skip < 4)
+			return;
+		skip = 0;
+	}
 #endif
 
 	assert(regs->subCycleStep >= 0x10000);
@@ -1563,6 +1572,42 @@ int ndrc_rv32_interpreter_memory(u32 gpr[32], u32 ram[64],
 }
 #endif
 
+#ifdef PCSX_RV32REC
+// one instruction as the configured interpreter runs it, without running
+// further instructions for a pending load; intApplyConfig() sets the
+// opcode tables for the same PreciseExceptions
+void execIOne(psxRegisters *regs) {
+	if (Config.PreciseExceptions)
+		execIbp(regs->ptrs.intFetch, regs->ptrs.memRLUT, regs);
+	else
+		execI_(regs->ptrs.intFetch, regs->ptrs.memRLUT, regs);
+}
+
+// execI() that runs the fetched word without the decode when it is the
+// HLE op code; returns nonzero when it did
+int execIHle(psxRegisters *regs, u32 code) {
+	u32 pc = regs->pc;
+	int hle = 0;
+
+	addCycle(regs);
+	dloadStep(regs);
+	if (!execBreakCheck(regs, pc)) {
+		regs->pc += 4;
+		regs->code = regs->ptrs.intFetch(regs, regs->ptrs.memRLUT, pc);
+		hle = regs->code == code;
+		if (hle)
+			psxHLE(regs, code);
+		else
+			psxBSC[regs->code >> 26](regs, regs->code);
+	}
+#ifdef HANDLE_LOAD_DELAY
+	if (regs->dloadReg[0] | regs->dloadReg[1])
+		execI(regs);
+#endif
+	return hle;
+}
+
+#endif
 R3000Acpu psxInt = {
 	intInit,
 	intReset,
@@ -1571,5 +1616,8 @@ R3000Acpu psxInt = {
 	intClear,
 	intNotify,
 	intApplyConfig,
-	intShutdown
+	intShutdown,
+#ifdef PCSX_RV32REC
+	NULL,
+#endif
 };

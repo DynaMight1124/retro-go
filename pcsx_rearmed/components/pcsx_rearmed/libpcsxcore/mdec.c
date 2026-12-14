@@ -660,6 +660,7 @@ void psxDma1(u32 adr, u32 bcr, u32 chcr) {
 	/* define the power of mdec */
 	set_event(PSXINT_MDECOUTDMA, words * MDEC_BIAS + MDEC_DELAY);
 	/* some CPU stalling */
+	psxGteBusyRefresh(&psxRegs, words * MDEC_BIAS / 4);
 	psxRegs.cycle += words * MDEC_BIAS / 4;
 }
 

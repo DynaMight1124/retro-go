@@ -44,6 +44,16 @@ static uint64_t gpu_profile_render_us;
 static uint64_t gpu_profile_scanout_us;
 static uint32_t gpu_profile_render_calls;
 static uint32_t gpu_profile_scanout_calls;
+
+/* Immediate and deferred presentation must use the same timing window. */
+int gpu_scanout(struct psx_gpu *gpu, int src_x, int src_y)
+{
+  int64_t start = rg_system_timer();
+  int updated = vout_update(gpu, src_x, src_y);
+  gpu_profile_scanout_us += rg_system_timer() - start;
+  gpu_profile_scanout_calls += updated != 0;
+  return updated;
+}
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
 static uint64_t gpu_profile_chain_parse_cycles;
 static uint32_t gpu_profile_chain_nodes;
@@ -838,10 +848,9 @@ static noinline int do_cmd_list_skip(struct psx_gpu *gpu, uint32_t *data, int li
       case 0x78 ... 0x7b:
       case 0x7C ... 0x7f: gput_sum(cyc_sum, cyc, gput_sprite(16, 16)); break;
       case 0x80 ... 0x9f: // vid -> vid
-        w = ((LE16TOH(slist[6]) - 1) & 0x3ff) + 1;
-        h = ((LE16TOH(slist[7]) - 1) & 0x1ff) + 1;
-        gput_sum(cyc_sum, cyc, gput_copy(w, h));
-        break;
+        // Copies can update textures and palettes needed by later frames.
+        // Leave the packet for do_cmd_buffer, just like uploads below.
+        // fall through
       case 0xa0 ... 0xbf: // sys -> vid
       case 0xc0 ... 0xdf: // vid -> sys
         goto breakloop;
@@ -917,6 +926,18 @@ static noinline int do_cmd_buffer(struct psx_gpu *gpu, uint32_t *data, int count
         cmd = -1; // incomplete cmd, can't consume yet
         break;
       }
+      if (gpu->frameskip.active && gpu->frameskip.allow) {
+        frameskip_prepare_noskip(gpu);
+        if (gpu_async_enabled(gpu)) {
+          // Queue only this copy in order, then resume skipping primitives.
+          int consumed = gpu_async_do_cmd_list(gpu, data + pos, 4,
+                           cycles_sum, cycles_last, &cmd, &vram_dirty);
+          if (!consumed)
+            goto finish_commands;
+          pos += consumed;
+          continue;
+        }
+      }
       if (gpu_async_enabled(gpu))
         break;
       *cycles_sum += *cycles_last;
@@ -952,6 +973,7 @@ static noinline int do_cmd_buffer(struct psx_gpu *gpu, uint32_t *data, int count
       break;
   }
 
+finish_commands:
   // this is here because the renderer doesn't tell us if it saw e3
   if (unlikely(gpu->frameskip.set && old_e3 != gpu->ex_regs[3]))
     check_draw_to_display(gpu);
@@ -1241,12 +1263,8 @@ void builtin_GPUupdateLace(void)
   else
     renderer_flush_queues();
 
-  if (!delay_vout_update) {
-    int64_t profile_start = rg_system_timer();
-    updated = vout_update(&gpu, gpu.screen.src_x, gpu.screen.src_y);
-    gpu_profile_scanout_us += rg_system_timer() - profile_start;
-    gpu_profile_scanout_calls++;
-  }
+  if (!delay_vout_update)
+    updated = gpu_scanout(&gpu, gpu.screen.src_x, gpu.screen.src_y);
   if (gpu.state.enhancement_active && !gpu.state.enhancement_was_active) {
     gpu_async_sync(&gpu);
     renderer_update_caches(0, 0, 1024, 512, 1);

@@ -747,7 +747,7 @@ void gpu_async_sync(struct psx_gpu *gpu)
     int src_x = agpu->delayed_flip.src_x;
     agpu_log(gpu, "agpu: delayed_flip 2\n");
     agpu->delayed_flip.src_x = -1;
-    vout_update(gpu, src_x, agpu->delayed_flip.src_y);
+    gpu_scanout(gpu, src_x, agpu->delayed_flip.src_y);
   }
 }
 
@@ -870,7 +870,7 @@ void gpu_async_try_delayed_flip(struct psx_gpu *gpu, int force)
     int src_x = agpu->delayed_flip.src_x;
     agpu_log(gpu, "agpu: delayed_flip %d\n", force);
     agpu->delayed_flip.src_x = -1;
-    vout_update(gpu, src_x, agpu->delayed_flip.src_y);
+    gpu_scanout(gpu, src_x, agpu->delayed_flip.src_y);
   }
 }
 

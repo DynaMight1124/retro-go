@@ -34,7 +34,7 @@ bool lightrec_plugin_failed(void)
 
 #endif
 
-#if !defined(PCSX_NDRC_RV32_FULL_CORE) && !defined(PCSX_DUAL_DYNAREC)
+#if !defined(PCSX_NDRC_RV32_FULL_CORE) && (!defined(PCSX_DUAL_DYNAREC) || defined(PCSX_RV32REC))
 // The Lightrec build still references the frontend's new_dynarec hooks.
 struct ndrc_globals ndrc_g;
 
@@ -272,6 +272,10 @@ uint64_t retrogo_display_wait_us;
 static int output_width = 320, output_height = 240;
 
 static int wrap_pl_vout_open(void) {
+#ifdef PCSX_P4_UNAI
+    pcsx_pie_scanout = pcsx_check_scanout();
+    RG_LOGI("RGB565 vector scanout self-test %s", pcsx_pie_scanout ? "passed" : "failed, using scalar");
+#endif
     /* rg_system_init() owns the Retro-Go display lifecycle. */
     return 0;
 }
@@ -288,6 +292,22 @@ static void wait_for_display(void) {
 }
 
 
+rg_surface_t *pcsx_create_surface(int w, int h)
+{
+#ifdef PCSX_P4_UNAI
+    /* Reserve alignment slack inside the surface's single allocation.
+     * rg_surface_free releases the descriptor and inline pixels together. */
+    rg_surface_t *s = rg_surface_create(w, h + (8 + w - 1) / w, RG_PIXEL_565_LE, 0);
+    if (s) {
+        s->height = h;
+        s->data = (void *)(((uintptr_t)s->data + 15) & ~(uintptr_t)15);
+    }
+    return s;
+#else
+    return rg_surface_create(w, h, RG_PIXEL_565_LE, 0);
+#endif
+}
+
 static void wrap_pl_vout_set_mode(int w, int h, int raw_w, int raw_h, int bpp) {
     if (w <= 0 || h <= 0)
         return;
@@ -299,9 +319,9 @@ static void wrap_pl_vout_set_mode(int w, int h, int raw_w, int raw_h, int bpp) {
     if (display_surface && (display_surface->width != target_w || display_surface->height != target_h)) {
         wait_for_display();
         rg_surface_free(display_surface);
-        display_surface = rg_surface_create(target_w, target_h, RG_PIXEL_565_LE, 0);
+        display_surface = pcsx_create_surface(target_w, target_h);
     } else if (!display_surface) {
-        display_surface = rg_surface_create(target_w, target_h, RG_PIXEL_565_LE, 0);
+        display_surface = pcsx_create_surface(target_w, target_h);
     }
     if (!display_surface)
         RG_PANIC("Display surface allocation failed");
@@ -358,7 +378,7 @@ void emu_set_default_config(void)
 	Config.Xa = Config.Cdda = 0;
 	Config.icache_emulation = 0;
 	Config.PsxAuto = 1;
-	Config.cycle_multiplier = 400; 
+	Config.cycle_multiplier = 200;
 	/* Use the upstream compatibility database. Forced slow walking breaks GPU
 	 * DMA chains into many small callbacks and is particularly expensive now
 	 * that each chunk must also be queued to the asynchronous renderer. */
@@ -457,7 +477,7 @@ int OpenPlugins(void) {
  * hook available now that the old null SPU no longer supplies one. */
 void builtin_SPUresetDiagnostic(void) {}
 
-#if !defined(PCSX_NDRC_RV32_FULL_CORE) && !defined(PCSX_DUAL_DYNAREC)
+#if !defined(PCSX_NDRC_RV32_FULL_CORE) && (!defined(PCSX_DUAL_DYNAREC) || defined(PCSX_RV32REC))
 void new_dynarec_init() {}
 void new_dyna_start(void *context) {}
 void new_dynarec_cleanup() {}

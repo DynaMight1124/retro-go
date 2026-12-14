@@ -22,6 +22,7 @@
 #include "psxcommon.h"
 #include "cdrom.h"
 #include "cdriso.h"
+#include "../port_memory.h"
 #include "ppf.h"
 
 #include <stdio.h>
@@ -61,9 +62,10 @@ static FILE *subHandle = NULL;
 static boolean subChanMixed = FALSE;
 static boolean subChanRaw = FALSE;
 
-static boolean multifile = FALSE;
+static FILE *cue_audio;
+static unsigned int cue_audio_file;
 
-static unsigned char cdbuffer[CD_FRAMESIZE_RAW];
+static PCSX_COLD_BSS unsigned char cdbuffer[CD_FRAMESIZE_RAW];
 
 static boolean cddaBigEndian = FALSE;
 
@@ -102,14 +104,26 @@ struct trackinfo {
 	unsigned int start;        // sector index in toc
 	unsigned int length;       // readable sectors, excludes gaps
 	unsigned int start_offset; // byte offset from start of file (chd: sector offset)
-	FILE *handle;              // for multi-track images
+	unsigned int cue_file;     // first track sharing this BIN, 0 for non-CUE
 };
 
 #define MAXTRACKS 100 /* How many tracks can a CD hold? */
 
 // 1-based array (indexed [1..numtracks])
 static int numtracks = 0;
-static struct trackinfo ti[MAXTRACKS];
+static PCSX_COLD_BSS struct trackinfo ti[MAXTRACKS];
+static PCSX_COLD_BSS struct {
+	char *path;
+	off_t size;
+} cue_files[MAXTRACKS];
+
+static void close_cue_audio(void)
+{
+	if (cue_audio)
+		fclose(cue_audio);
+	cue_audio = NULL;
+	cue_audio_file = 0;
+}
 
 // get a sector from a msf-array
 static unsigned int msf2sec(const void *msf_) {
@@ -178,7 +192,7 @@ static off_t get_size(FILE *f)
 static void set_static_stdio_buffer(FILE *f)
 {
 #if !defined(fopen) // no stdio redirect
-	static char buf[16 * 1024];
+	static PCSX_COLD_BSS char buf[16 * 1024];
 	if (f) {
 		int r;
 		errno = 0;
@@ -347,7 +361,7 @@ static int parsecue(const char *isofile) {
 	char			time[20];
 	char			*tmp;
 	char			linebuf[256], tmpb[256], dummy[256];
-	unsigned int	incue_max_len;
+	unsigned int	file = 0;
 	unsigned int	t, mode, toc_sector;
 	struct {
 		int index[2], pregap, postgap, sector_size;
@@ -402,13 +416,12 @@ static int parsecue(const char *isofile) {
 	*tmp = 0;
 	filepath[sizeof(filepath) - 1] = 0;
 	incue_fname = tmp;
-	incue_max_len = sizeof(filepath) - (tmp - filepath) - 1;
 
 	memset(&ti, 0, sizeof(ti));
 
 	while (fgets(linebuf, sizeof(linebuf), fi) != NULL) {
 		strncpy(dummy, linebuf, sizeof(linebuf));
-		token = strtok(dummy, " ");
+		token = strtok(dummy, " \t");
 
 		if (token == NULL) {
 			continue;
@@ -417,9 +430,10 @@ static int parsecue(const char *isofile) {
 		if (!strcmp(token, "TRACK")) {
 			if (numtracks >= MAXTRACKS - 1) {
 				SysPrintf(".cue: too many tracks?\n");
-				break;
+				goto invalid_cue;
 			}
 			numtracks++;
+			ti[numtracks].cue_file = file;
 			memset(&tmpinfo[numtracks], -1, sizeof(tmpinfo[numtracks]));
 
 			if (sscanf(linebuf, " TRACK %02d", &t) == 1 && t != numtracks)
@@ -469,34 +483,51 @@ static int parsecue(const char *isofile) {
 			tmpinfo[numtracks].postgap = msf2sec(dummy);
 		}
 		else if (!strcmp(token, "FILE")) {
+			FILE *probe = NULL;
+			const char *path = filepath;
+			size_t room = sizeof(filepath) - (incue_fname - filepath);
+			if (numtracks >= MAXTRACKS - 1 || file > numtracks)
+				goto invalid_cue;
 			t = sscanf(linebuf, " FILE \"%255[^\"]\"", tmpb);
-			if (t != 1)
-				sscanf(linebuf, " FILE %255s", tmpb);
+			if (t != 1 && sscanf(linebuf, " FILE %255s", tmpb) != 1)
+				goto invalid_cue;
 
-			// absolute path?
-			ti[numtracks + 1].handle = fopen(tmpb, "rb");
-			if (ti[numtracks + 1].handle == NULL) {
-				// relative to .cue?
+			// Probe one BIN at a time. Retro-Go has only four FAT handles.
+			if (tmpb[0] == '/' || tmpb[0] == '\\' || tmpb[1] == ':') {
+				path = tmpb;
+				probe = fopen(path, "rb");
+			}
+			else if (strlen(tmpb) < room) {
+				strcpy(incue_fname, tmpb);
+				probe = fopen(path, "rb");
+			}
+			if (!probe) {
+				path = filepath;
+				// Also accept sheets copied from another directory.
 				tmp = strrchr(tmpb, '\\');
 				if (tmp == NULL)
 					tmp = strrchr(tmpb, '/');
-				if (tmp != NULL)
-					tmp++;
-				else
-					tmp = tmpb;
-				strncpy(incue_fname, tmp, incue_max_len);
-				ti[numtracks + 1].handle = fopen(filepath, "rb");
+				if (tmp && strlen(tmp + 1) < room) {
+					strcpy(incue_fname, tmp + 1);
+					probe = fopen(path, "rb");
+				}
 			}
-			if (ti[numtracks + 1].handle == NULL) {
-				SysPrintf(_("\ncould not open: %s\n"), filepath);
-				continue;
+			if (!probe) {
+				SysPrintf(".cue: cannot open %s: %s\n", tmpb, strerror(errno));
+				goto invalid_cue;
 			}
-
-			if (numtracks + 1 > 1)
-				multifile = 1;
+			file = numtracks + 1;
+			cue_files[file].size = get_size(probe);
+			fclose(probe);
+			cue_files[file].path = pcsx_cold_alloc(strlen(path) + 1);
+			if (!cue_files[file].path || cue_files[file].size <= 0)
+				goto invalid_cue;
+			strcpy(cue_files[file].path, path);
 		}
 	}
 
+	if (ferror(fi) || file > numtracks)
+		goto invalid_cue;
 	if (ftmp)
 		fclose(ftmp);
 
@@ -515,7 +546,6 @@ static int parsecue(const char *isofile) {
 
 	// complete the actual toc
 	tmpinfo[0].postgap = -1;
-	ftmp = cdHandle;
 	toc_sector = 2*75;
 	for (i = 1; i <= numtracks; i++)
 	{
@@ -525,21 +555,20 @@ static int parsecue(const char *isofile) {
 			pregap += tmpinfo[i].pregap;
 		if (tmpinfo[i-1].postgap != -1)
 			pregap += tmpinfo[i-1].postgap;
-		if (ti[i].handle && tmpinfo[i].index[0] != -1)
+		if (ti[i].cue_file == i && tmpinfo[i].index[0] != -1)
 			pregap += tmpinfo[i].index[1] - tmpinfo[i].index[0];
 
 		toc_sector += pregap;
 		ti[i].start = toc_sector;
 		ti[i].start_offset = tmpinfo[i].index[1] * sector_size;
 
-		if (ti[i].handle)
-			ftmp = ti[i].handle;
-		if (i+1 <= numtracks && ti[i+1].handle == NULL) {
+		file = ti[i].cue_file;
+		if (i+1 <= numtracks && ti[i+1].cue_file == file) {
 			// this track and the next one share the backing file
 			ti[i].length = tmpinfo[i+1].index[1] - tmpinfo[i].index[1];
 		}
 		else {
-			size_t file_size = get_size(ftmp);
+			size_t file_size = file ? cue_files[file].size : get_size(cdHandle);
 			long left = file_size - ti[i].start_offset;
 			if (left > 0)
 				ti[i].length = left / sector_size;
@@ -550,13 +579,20 @@ static int parsecue(const char *isofile) {
 	}
 
 	// the data track handle is always in cdHandle
-	if (ti[1].handle) {
+	if (cue_files[1].path) {
+		FILE *data = fopen(cue_files[1].path, "rb");
+		if (!data)
+			return -2;
 		fclose(cdHandle);
-		cdHandle = ti[1].handle;
-		ti[1].handle = NULL;
+		cdHandle = data;
 		set_static_stdio_buffer(cdHandle);
 	}
 	return 0;
+
+invalid_cue:
+	if (ftmp)
+		fclose(ftmp);
+	return -2;
 }
 
 // this function tries to get the .ccd file of the given .img
@@ -1044,7 +1080,7 @@ static int handlechd(const char *isofile) {
 
 	chd_img->header = chd_get_header(chd_img->chd);
 
-	chd_img->buffer = malloc(chd_img->header->hunkbytes * 2);
+	chd_img->buffer = pcsx_cold_alloc(chd_img->header->hunkbytes * 2);
 	if (chd_img->buffer == NULL)
 		goto fail_io;
 
@@ -1464,7 +1500,6 @@ int ISOopen(const char *fname)
 	subChanMixed = FALSE;
 	subChanRaw = FALSE;
 	cdrIsoMultidiskCount = 1;
-	multifile = 0;
 
 	ISOgetBuffer = ISOgetBuffer_normal;
 	cdimg_read_func = cdread_normal;
@@ -1479,8 +1514,17 @@ int ISOopen(const char *fname)
 	else if (parsemds(fname) == 0) {
 		strcat(image_str, "[+mds]");
 	}
-	else if (parsecue(fname) == 0) {
-		strcat(image_str, "[+cue]");
+	else {
+		int result = parsecue(fname);
+		if (result == -2) {
+			SysPrintf("Cannot load CUE tracks for %s\n", fname);
+			ISOclose();
+			return -1;
+		}
+		if (result == 0) {
+			strcat(image_str, "[+cue]");
+			size_main = get_size(cdHandle);
+		}
 	}
 	if (handlepbp(fname) == 0) {
 		strcat(image_str, "[+pbp]");
@@ -1510,7 +1554,7 @@ int ISOopen(const char *fname)
 
 	// maybe user selected metadata file instead of main .bin ..
 	bin_filename = fname;
-	if (cdHandle && size_main < 2352 * 0x10) {
+	if (cdHandle && !cue_files[1].path && size_main < 2352 * 0x10) {
 		static const char *exts[] = { ".bin", ".BIN", ".img", ".IMG" };
 		FILE *tmpf = NULL;
 		size_t i;
@@ -1600,11 +1644,11 @@ int ISOclose(void)
 	}
 #endif
 
-	for (i = 1; i <= numtracks; i++) {
-		if (ti[i].handle != NULL) {
-			fclose(ti[i].handle);
-			ti[i].handle = NULL;
-		}
+	close_cue_audio();
+	for (i = 1; i < MAXTRACKS; i++) {
+		free(cue_files[i].path);
+		cue_files[i].path = NULL;
+		ti[i].cue_file = 0;
 	}
 	numtracks = 0;
 	ti[1].type = CDRT_UNKNOWN;
@@ -1784,21 +1828,27 @@ int ISOreadCDDA(const unsigned char *time, void *buffer)
 		goto clear_return;
 	}
 
-	if (multifile) {
-		// find the file that contains this track
-		unsigned int file;
-		for (file = track; file > 1; file--) {
-			if (ti[file].handle != NULL) {
-				handle = ti[file].handle;
-				break;
-			}
+	if (ti[track].cue_file > 1) {
+		unsigned int file = ti[track].cue_file;
+		if (cue_audio_file != file) {
+			close_cue_audio();
+			cue_audio = fopen(cue_files[file].path, "rb");
+			if (!cue_audio)
+				goto clear_return;
+			cue_audio_file = file;
 		}
+		handle = cue_audio;
 	}
+	else if (cue_audio)
+		close_cue_audio();
 	if (!handle && !chd_img)
 		goto clear_return;
 
-	ret = cdimg_read_func(handle, ti[track].start_offset,
-		buffer, cddaCurPos - track_start);
+	// Separate audio BINs always contain raw sectors, even with 2048-byte data.
+	if (cue_audio)
+		ret = cdread_normal(handle, ti[track].start_offset, buffer, cddaCurPos - track_start);
+	else
+		ret = cdimg_read_func(handle, ti[track].start_offset, buffer, cddaCurPos - track_start);
 	if (ret != CD_FRAMESIZE_RAW)
 		goto clear_return;
 

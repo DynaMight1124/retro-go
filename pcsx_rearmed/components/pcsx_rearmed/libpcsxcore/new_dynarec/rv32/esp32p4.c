@@ -47,8 +47,9 @@ void ndrc_rv32_p4_free_exec(void *mapping, void *backing)
  */
 int ndrc_rv32_p4_publish(void *code, size_t size)
 {
-  uintptr_t start = (uintptr_t)code & ~(uintptr_t)63;
-  uintptr_t end = ((uintptr_t)code + size + 63) & ~(uintptr_t)63;
+  const uintptr_t mask = CONFIG_CACHE_L2_CACHE_LINE_SIZE - 1;
+  uintptr_t start = (uintptr_t)code & ~mask;
+  uintptr_t end = ((uintptr_t)code + size + mask) & ~mask;
   esp_err_t err = esp_cache_msync((void *)start, end - start, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
   if (err != ESP_OK) return (int)err;
   err = esp_cache_msync((void *)start, end - start, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
@@ -61,7 +62,7 @@ int ndrc_rv32_p4_publish(void *code, size_t size)
 void ndrc_rv32_p4_diagnostic(void *code, size_t size)
 {
   int result;
-  if (!code || size < 16384 || ((uintptr_t)code & 63)) {
+  if (!code || size < 16384 || ((uintptr_t)code & (CONFIG_CACHE_L2_CACHE_LINE_SIZE - 1))) {
     RG_LOGE("new_dynarec RV32 selftest: invalid scratch buffer");
     return;
   }
