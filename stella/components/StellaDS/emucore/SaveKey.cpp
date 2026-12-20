@@ -22,7 +22,6 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <fat.h>
 #include <dirent.h>
 #include <rg_system.h>
 #include "MT24LC256.hxx"

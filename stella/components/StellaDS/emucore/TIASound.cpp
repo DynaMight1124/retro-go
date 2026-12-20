@@ -420,6 +420,7 @@ void Tia_sound_init (uInt16 sample_freq, uInt16 playback_freq)
             tia_buf[tia_buf_idx] = sampleExtender[Outvol[0] + Outvol[1]];
             tia_buf_idx = next_idx;
             samplesGenerated++;
+            break;
         }
         else
         {

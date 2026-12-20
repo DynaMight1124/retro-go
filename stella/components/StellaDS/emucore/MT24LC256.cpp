@@ -25,7 +25,6 @@
 #include <assert.h>
 
 #include "System.hxx"
-#include "../printf.h"
 #include "MT24LC256.hxx"
 
 //#define DEBUG_EEPROM 1

@@ -1,41 +1,37 @@
 # StellaDS for Retro-Go
 
-A highly optimised port of the Atari 2600 VCS emulator for the **Retro-Go** ecosystem, targeting ESP32, ESP32-S3, and ESP32-P4 handhelds.
+An Atari 2600 VCS emulator for the **Retro-Go** ecosystem, targeting ESP32, ESP32-S3, and ESP32-P4 handhelds.
 
-This port brings Dave Bernazzani's legendary Nintendo DS optimisations to the ESP32, achieving a rock-solid **60 FPS** even on the original ESP32 hardware without the need for frameskip.
+Built on Dave Bernazzani's optimised **StellaDS** core, this port delivers smooth **60 FPS (NTSC) / 50 FPS (PAL)** Atari 2600 emulation across supported Retro-Go devices.
 
-## 🚀 Features
+## Features
 
-*   **Full Speed:** 60 FPS (NTSC) / 50 FPS (PAL) on all supported ESP32 variants.
-*   **Zero-Copy Rendering:** Direct-to-buffer rendering eliminates memory copy overhead.
-*   **Optimised Memory Layout:** Relocates massive TIA lookup tables to PSRAM while keeping critical execution loops in IRAM.
-*   **Retro-Go Integration:** Full support for the Retro-Go game menu, savestates, and native scaling/filtering options.
-*   **Difficulty Switches:** Toggle Player 1 and Player 2 difficulty (Pro/Novice) directly from the "Emulator Options" menu.
-*   **Audio:** Centered 22050Hz mono audio output optimized for handheld speakers.
-*   **Difficulty Switches:** Toggle Player 1 difficulty (Pro/Novice) directly from the "Emulator Options" menu.
-*   **Zip Support:** Load `.a26` ROMs directly from compressed `.zip` files.
+* **Full Speed:** Smooth 60 FPS (NTSC) / 50 FPS (PAL) with automatic region detection and double-buffered rendering.
+* **Accurate Audio:** Native 31.4 kHz TIA audio pacing tuned for handheld speakers.
+* **Automatic Controller Support:** Automatically adapts controls per game for Left/Right Joysticks, Paddles, Driving Controllers (*Indy 500*), and 2-button Genesis/Booster Grip games.
+* **Retro-Go Integration:** Full support for the Retro-Go game menu, save states, screenshots, cold resume, SaveKey EEPROM saves, and native display scaling/filtering.
+* **ZIP Support:** Load `.a26` / `.bin` ROMs directly from compressed `.zip` files.
 
-## 🛠 Technical Highlights
+## Emulator Options
 
-To achieve 60 FPS on microcontroller hardware, this port implements several surgical optimisations:
-*   **PSRAM Cache Workaround:** Bypasses unaligned 32-bit read bugs in ESP32 PSRAM by utilising safe 8-bit mask paths in the TIA rendering engine.
-*   **Dynamic Stride Resync:** Synchronises the Atari colour clocks with the Retro-Go display pitch at the end of every scanline to eliminate pixel drift.
-*   **Memory Safety:** Critical audio and save buffers moved to static/external memory to prevent stack overflows on memory-constrained devices.
+Open the **Options** menu in-game to adjust Stella-specific settings (saved automatically):
 
-## 🎮 Controls
+* **P1 Difficulty:** Toggle Player 1 difficulty between **B (Novice)** and **A (Pro)**.
+* **TV Type:** Toggle the Atari 2600 **Color / B&W** console switch (used for grayscale mode on early titles and as an in-game map/status switch on select games).
+* **Palette:** Switch live between **DS** (bright LCD-tuned default), **Stella**, and **Z26** colour palettes.
+* **Frame Blending:** Smooths 30 Hz sprite flicker on LCD screens (**Auto** enables it only for games that flicker, **Off**, or **On**).
 
-*   **D-Pad:** Atari Joystick
-*   **Button A / B:** Fire Button
-*   **Select:** Console Select
-*   **Start:** Console Reset
-*   **Menu Button:** Game Menu (Savestates, Exit)
-*   **Option Button:** System Options (Scaling, Filtering)
+## Controls
 
-## 📜 Credits & Thanks
+* **D-Pad:** Joystick / Paddle Left-Right / Driving Wheel
+* **Button A / B:** Fire Button *(2-button games map **A** to Fire 1 and **B** to Fire 2)*
+* **Select:** Console Select
+* **Start:** Console Reset
+* **Menu Button:** Retro-Go Game Menu (Save/Load State, Reset, Exit)
+* **Option Button:** Retro-Go Options Menu (Scaling, Filtering, Emulator Options)
 
-This project is a bridge between several amazing pieces of software:
+## Credits & Thanks
 
-*   **The Stella Team:** For the original Stella emulator core, the foundation of Atari 2600 emulation for decades.
-*   **Dave Bernazzani ([wavemotion-dave](https://github.com/wavemotion-dave)):** A huge thank you for the **StellaDS** port. His incredible work optimising the core for the ARM9 (Nintendo DS) is the "engine room" of this project. Without his assembly-level insights and optimised lookup tables, 60 FPS on the ESP32 would not be possible.
-*   **The Retro-Go Team:** For the fantastic ecosystem and hardware abstraction layer that makes cross-handheld development easy.
-
+* **The Stella Team:** For the original Stella emulator core, the foundation of Atari 2600 emulation.
+* **Dave Bernazzani ([wavemotion-dave](https://github.com/wavemotion-dave)):** For **StellaDS**, whose optimisations and compatibility work make full-speed Atari 2600 emulation possible on microcontroller handhelds.
+* **The Retro-Go Team:** For the Retro-Go firmware platform and hardware abstraction layer.
