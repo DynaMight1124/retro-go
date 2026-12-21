@@ -1,0 +1,6 @@
+# Application-local ESP32-S3 cache overlay for gwenesis.
+# Doubles I-cache (16 KB -> 32 KB) and D-cache (32 KB -> 64 KB, 64 B lines)
+# using 48 KB of internal SRAM to reduce Flash/PSRAM miss stalls in M68K/Z80/VDP/YM2612.
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+CONFIG_ESP32S3_DATA_CACHE_64KB=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y

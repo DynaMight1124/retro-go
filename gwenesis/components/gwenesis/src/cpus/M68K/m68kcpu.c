@@ -19,6 +19,10 @@ extern int vdp_68k_irq_ack(int int_level);
   #endif
 #endif
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
 #include "m68kconf.h"
 #include "m68kcpu.h"
 #include "m68kops.h"
@@ -281,6 +285,8 @@ void m68k_run(unsigned int cycles)
 
   /* Save end cycles count for when CPU is stopped */
   m68k.cycle_end = cycles;
+  m68k_idle_pc = 0;
+  m68k_idle_armed = 0;
 
   /* Return point for when we have an address error (TODO: use goto) */
   m68ki_set_address_error_trap() /* auto-disable (see m68kcpu.h) */
@@ -304,13 +310,96 @@ void m68k_run(unsigned int cycles)
 #endif
 
     /* Decode next instruction */
-    REG_IR = m68ki_read_imm_16();
+    uint ir = m68ki_read_imm_16();
+    REG_IR = ir;
 
-//    printf("PC=%x IR=%x CYCLES=%d \n",m68k.pc,REG_IR,CYC_INSTRUCTION[REG_IR]);
+#ifdef CONFIG_IDF_TARGET_ESP32
+    /* Compact inline fast-path for highest-frequency 68000 instructions:
+     * DBRA (0x51C8..0x51CF), BRA.S/Bcc.S (0x6xxx), MOVEQ (0x7xxx).
+     * On original ESP32 (shared 32 KB flash cache), bypassing the 256 KB
+     * jump table + 64 KB cycle table saves flash cache misses (+2-3 FPS).
+     * Single unsigned range check keeps the miss path to one branch. */
+    if ((uint)(ir - 0x51C8) <= (0x7EFF - 0x51C8))
+    {
+      if (ir >= 0x7000) /* MOVEQ #imm8, Dn */
+      {
+        if ((ir & 0x0100) == 0)
+        {
+          uint res = REG_D[(ir >> 9) & 7] = MAKE_INT_8(ir & 0xFF);
+          FLAG_N = NFLAG_32(res);
+          FLAG_Z = res;
+          FLAG_V = VFLAG_CLEAR;
+          FLAG_C = CFLAG_CLEAR;
+          USE_CYCLES(4 * MUL);
+          continue;
+        }
+      }
+      else if (ir >= 0x6000) /* BRA.S / Bcc.S (8-bit disp, excluding BSR.S) */
+      {
+        uint disp = ir & 0xFF;
+        if (disp != 0)
+        {
+          uint cond = (ir >> 8) & 0xF;
+          if (cond != 1)
+          {
+            int taken;
+            switch (cond)
+            {
+              case 0x0: taken = 1; break;           /* BRA */
+              case 0x2: taken = COND_HI(); break;
+              case 0x3: taken = COND_LS(); break;
+              case 0x4: taken = COND_CC(); break;
+              case 0x5: taken = COND_CS(); break;
+              case 0x6: taken = COND_NE(); break;
+              case 0x7: taken = COND_EQ(); break;
+              case 0x8: taken = COND_VC(); break;
+              case 0x9: taken = COND_VS(); break;
+              case 0xA: taken = COND_PL(); break;
+              case 0xB: taken = COND_MI(); break;
+              case 0xC: taken = COND_GE(); break;
+              case 0xD: taken = COND_LT(); break;
+              case 0xE: taken = COND_GT(); break;
+              default:  taken = COND_LE(); break;
+            }
+            if (taken)
+            {
+              m68ki_branch_8(disp);
+              USE_CYCLES(10 * MUL);
+            }
+            else
+            {
+              USE_CYCLES(8 * MUL);
+            }
+            continue;
+          }
+        }
+      }
+      else if (ir <= 0x51CF) /* DBRA Dn, disp16 */
+      {
+        uint *r_dst = &REG_D[ir & 7];
+        uint res = MASK_OUT_ABOVE_16(*r_dst - 1);
+        *r_dst = MASK_OUT_BELOW_16(*r_dst) | res;
+        if (res != 0xFFFF)
+        {
+          uint offset = OPER_I_16();
+          REG_PC -= 2;
+          m68ki_branch_16(offset);
+          USE_CYCLES(10 * MUL);
+          m68ki_cpu.poll.detected = 0;
+        }
+        else
+        {
+          REG_PC += 2;
+          USE_CYCLES(14 * MUL);
+        }
+        continue;
+      }
+    }
+#endif
 
     /* Execute instruction */
-    m68ki_instruction_jump_table[REG_IR]();
-    USE_CYCLES(CYC_INSTRUCTION[REG_IR]);
+    m68ki_instruction_jump_table[ir]();
+    USE_CYCLES(CYC_INSTRUCTION[ir]);
 
     /* Trace m68k_exception, if necessary */
     m68ki_exception_if_trace(); /* auto-disable (see m68kcpu.h) */

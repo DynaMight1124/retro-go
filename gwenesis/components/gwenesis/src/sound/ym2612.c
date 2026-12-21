@@ -139,6 +139,9 @@
 #include "ym2612.h"
 #include "gwenesis_bus.h"
 #include "gwenesis_savestate.h"
+#ifdef RETRO_GO
+#include <rg_system.h>
+#endif
 
 typedef uint32_t UINT32;
 typedef uint16_t UINT16;
@@ -172,6 +175,7 @@ void ym_log(const char *subs, const char *fmt, ...) {
 #endif
 
 #define GW_TARGET 1
+#define YM2612_HALF_RATE 1
 /* envelope generator */
 #define ENV_BITS    10
 #define ENV_LEN      (1<<ENV_BITS)
@@ -206,12 +210,12 @@ void ym_log(const char *subs, const char *fmt, ...) {
 *   TL_RES_LEN - sinus resolution (X axis)
 */
 #define TL_TAB_LEN (13*2*TL_RES_LEN)
-static signed int tl_tab[TL_TAB_LEN];
+static INT16 tl_tab[TL_TAB_LEN];
 
 #define ENV_QUIET    (TL_TAB_LEN>>3)
 
 /* sin waveform table in 'decibel' scale */
-static unsigned int sin_tab[SIN_LEN] ;
+static UINT16 sin_tab[SIN_LEN] ;
 
 /* sustain level table (3dB per step) */
 /* bit0, bit1, bit2, bit3, bit4, bit5, bit6 */
@@ -506,10 +510,16 @@ static const UINT8 lfo_pm_output[7*8][8]={
 
 /* all 128 LFO PM waveforms */
 #if GW_TARGET
+#ifdef RETRO_GO
+static UINT8 *lfo_pm_table;  /* allocated in MEM_SLOW (PSRAM) in init_tables() */
+#else
 static UINT8 lfo_pm_table[128*8*16];  /* 128 combinations of 7 bits meaningful (of F-NUMBER), 8 LFO depths, 32 LFO output levels per one depth */
+#endif
 #else
 static INT32 lfo_pm_table[128*8*32] ;  /* 128 combinations of 7 bits meaningful (of F-NUMBER), 8 LFO depths, 32 LFO output levels per one depth */
 #endif
+
+static UINT32 ssg_active_mask; /* bitmask of 24 operators with SSG-EG enabled (bit 3) */
 
 /* register number to channel number , slot offset */
 #define OPN_CHAN(N) (N&3)
@@ -715,7 +725,7 @@ INLINE void FM_KEYOFF(FM_CH *CH , int s )
       {
         /* convert EG attenuation level */
         if (SLOT->ssgn ^ (SLOT->ssg&0x04))
-          SLOT->volume = (0x200 - SLOT->volume);
+          SLOT->volume = (0x200 - SLOT->volume) & MAX_ATT_INDEX;
 
         /* force EG attenuation level */
         if (SLOT->volume >= 0x200)
@@ -780,7 +790,7 @@ INLINE void FM_KEYOFF_CSM(FM_CH *CH , int s )
       {
         /* convert EG attenuation level */
         if (SLOT->ssgn ^ (SLOT->ssg&0x04))
-          SLOT->volume = (0x200 - SLOT->volume);
+          SLOT->volume = (0x200 - SLOT->volume) & MAX_ATT_INDEX;
 
         /* force EG attenuation level */
         if (SLOT->volume >= 0x200)
@@ -811,7 +821,11 @@ INLINE void INTERNAL_TIMER_A()
 {
   if (ym2612.OPN.ST.mode & 0x01)
   {
+#if YM2612_HALF_RATE
+    ym2612.OPN.ST.TAC -= 2;
+#else
     ym2612.OPN.ST.TAC--;
+#endif
     if (ym2612.OPN.ST.TAC <= 0)
     {
       /* set status (if enabled) */
@@ -840,10 +854,11 @@ INLINE void INTERNAL_TIMER_B(int step)
         ym2612.OPN.ST.status |= 0x02;
 
       /* reload the counter */
-      if (ym2612.OPN.ST.TBL)
+      do
+      {
         ym2612.OPN.ST.TBC += ym2612.OPN.ST.TBL;
-      else
-        ym2612.OPN.ST.TBC = ym2612.OPN.ST.TBL;
+      }
+      while (ym2612.OPN.ST.TBC <= 0);
     }
   }
 }
@@ -884,7 +899,7 @@ INLINE void set_timers(int v )
     ym2612.OPN.ST.TBC = ym2612.OPN.ST.TBL;
 
   /* reset Timers flags */
-  ym2612.OPN.ST.status &= (~v >> 4);
+  ym2612.OPN.ST.status &= (UINT8)(~((v >> 4) & 0x03));
 
   ym2612.OPN.ST.mode = v;
 }
@@ -1066,12 +1081,20 @@ INLINE void advance_lfo()
   if (ym2612.OPN.lfo_timer_overflow)   /* LFO enabled ? */
   {
     /* increment LFO timer (every samples) */
+#if YM2612_HALF_RATE
+    ym2612.OPN.lfo_timer += 2;
+#else
     ym2612.OPN.lfo_timer ++;
+#endif
 
     /* when LFO is enabled, one level will last for 108, 77, 71, 67, 62, 44, 8 or 5 samples */
     if (ym2612.OPN.lfo_timer >= ym2612.OPN.lfo_timer_overflow)
     {
+#if YM2612_HALF_RATE
+      ym2612.OPN.lfo_timer -= ym2612.OPN.lfo_timer_overflow;
+#else
       ym2612.OPN.lfo_timer = 0;
+#endif
 
       /* There are 128 LFO steps */
       ym2612.OPN.lfo_cnt = ( ym2612.OPN.lfo_cnt + 1 ) & 127;
@@ -1322,10 +1345,10 @@ INLINE void update_phase_lfo_slot(FM_SLOT *SLOT, INT32 pms, UINT32 block_fnum)
 {
 
 #if GW_TARGET
-  INT32 lfo_fn_table_index_offset = lfo_pm_table[(((block_fnum & 0x7f0) >> 4) << 7) + pms  + (ym2612.OPN.LFO_PM & 0xF)];
+  INT32 lfo_fn_table_index_offset = lfo_pm_table[((block_fnum & 0x7f0) << 3) + pms + (ym2612.OPN.LFO_PM & 0xF)];
   if ( ym2612.OPN.LFO_PM & 0x10) lfo_fn_table_index_offset = - lfo_fn_table_index_offset;
 #else
-  INT32 lfo_fn_table_index_offset = lfo_pm_table[(((block_fnum & 0x7f0) >> 4) << 8) + pms + ym2612.OPN.LFO_PM];
+  INT32 lfo_fn_table_index_offset = lfo_pm_table[((block_fnum & 0x7f0) << 4) + pms + ym2612.OPN.LFO_PM];
 #endif
 
   if (lfo_fn_table_index_offset)  /* LFO phase modulation active */
@@ -1343,10 +1366,14 @@ INLINE void update_phase_lfo_slot(FM_SLOT *SLOT, INT32 pms, UINT32 block_fnum)
     kc = (blk<<2) | opn_fktable[block_fnum >> 8];
 
     /* (frequency) phase increment counter */
-    fc = (((block_fnum << 5) >> (7 - blk)) + SLOT->DT[kc]) & DT_MASK;
+    fc = (((block_fnum << blk) >> 2) + SLOT->DT[kc]) & DT_MASK;
 
     /* update phase */
+#if YM2612_HALF_RATE
+    SLOT->phase += (fc * SLOT->mul);
+#else
     SLOT->phase += (fc * SLOT->mul) >> 1;
+#endif
   }
   else  /* LFO phase modulation  = zero */
   {
@@ -1359,10 +1386,10 @@ INLINE void update_phase_lfo_channel(FM_CH *CH)
   UINT32 block_fnum = CH->block_fnum;
 
 #if GW_TARGET
-    INT32 lfo_fn_table_index_offset = lfo_pm_table[(((block_fnum & 0x7f0) >> 4) << 7) + CH->pms + (ym2612.OPN.LFO_PM & 0xF)];
+    INT32 lfo_fn_table_index_offset = lfo_pm_table[((block_fnum & 0x7f0) << 3) + CH->pms + (ym2612.OPN.LFO_PM & 0xF)];
   if ( ym2612.OPN.LFO_PM & 0x10) lfo_fn_table_index_offset = - lfo_fn_table_index_offset;
 #else
-  INT32 lfo_fn_table_index_offset = lfo_pm_table[(((block_fnum & 0x7f0) >> 4) << 8) + CH->pms + ym2612.OPN.LFO_PM];
+  INT32 lfo_fn_table_index_offset = lfo_pm_table[((block_fnum & 0x7f0) << 4) + CH->pms + ym2612.OPN.LFO_PM];
 
 #endif
   if (lfo_fn_table_index_offset)  /* LFO phase modulation active */
@@ -1381,9 +1408,22 @@ INLINE void update_phase_lfo_channel(FM_CH *CH)
     kc = (blk<<2) | opn_fktable[block_fnum >> 8];
 
     /* (frequency) phase increment counter */
-    fc = (block_fnum << 5) >> (7 - blk);
+    fc = (block_fnum << blk) >> 2;
 
     /* apply DETUNE & MUL operator specific values */
+#if YM2612_HALF_RATE
+    finc = (fc + CH->SLOT[SLOT1].DT[kc]) & DT_MASK;
+    CH->SLOT[SLOT1].phase += (finc*CH->SLOT[SLOT1].mul);
+
+    finc = (fc + CH->SLOT[SLOT2].DT[kc]) & DT_MASK;
+    CH->SLOT[SLOT2].phase += (finc*CH->SLOT[SLOT2].mul);
+
+    finc = (fc + CH->SLOT[SLOT3].DT[kc]) & DT_MASK;
+    CH->SLOT[SLOT3].phase += (finc*CH->SLOT[SLOT3].mul);
+
+    finc = (fc + CH->SLOT[SLOT4].DT[kc]) & DT_MASK;
+    CH->SLOT[SLOT4].phase += (finc*CH->SLOT[SLOT4].mul);
+#else
     finc = (fc + CH->SLOT[SLOT1].DT[kc]) & DT_MASK;
     CH->SLOT[SLOT1].phase += (finc*CH->SLOT[SLOT1].mul) >> 1;
 
@@ -1395,6 +1435,7 @@ INLINE void update_phase_lfo_channel(FM_CH *CH)
 
     finc = (fc + CH->SLOT[SLOT4].DT[kc]) & DT_MASK;
     CH->SLOT[SLOT4].phase += (finc*CH->SLOT[SLOT4].mul) >> 1;
+#endif
   }
   else  /* LFO phase modulation  = zero */
   {
@@ -1415,7 +1456,11 @@ INLINE void refresh_fc_eg_slot(FM_SLOT *SLOT , unsigned int fc , unsigned int kc
   fc &= DT_MASK;
 
   /* (frequency) phase increment counter */
+#if YM2612_HALF_RATE
+  SLOT->Incr = (fc * SLOT->mul);
+#else
   SLOT->Incr = (fc * SLOT->mul) >> 1;
+#endif
 
   /* ksr */
   kc = kc >> SLOT->KSR;
@@ -1662,6 +1707,10 @@ INLINE void OPNWriteReg(int r, int v)
 
     case 0x90:  /* SSG-EG */
       SLOT->ssg  = v&0x0f;
+      if (v & 0x08)
+        ssg_active_mask |= (1u << ((c << 2) | OPN_SLOT(r)));
+      else
+        ssg_active_mask &= ~(1u << ((c << 2) | OPN_SLOT(r)));
 
       /* recalculate EG output */
       if (SLOT->state > EG_REL)
@@ -1906,6 +1955,10 @@ static void init_tables(void)
   }
 
   /* build LFO PM modulation table */
+#if GW_TARGET && defined(RETRO_GO)
+  if (!lfo_pm_table)
+    lfo_pm_table = rg_alloc(128 * 8 * 16, MEM_SLOW);
+#endif
   for(i = 0; i < 8; i++) /* 8 PM depths */
   {
     UINT8 fnum;
@@ -1961,6 +2014,7 @@ void YM2612Init(void) {
   static unsigned init_table_done = 0;
 
   memset(&ym2612, 0, sizeof(YM2612));
+  ssg_active_mask = 0;
   if (init_table_done == 0) {
     init_tables();
     init_table_done = 1;
@@ -1968,6 +2022,76 @@ void YM2612Init(void) {
 }
 
 /* reset OPN registers */
+/* Core 0 cycle-exact shadow of YM2612 Timers A & B so YM2612Read() sees
+ * accurate Timer A (PCM sample clock, e.g. Aladdin/GEMS) and Timer B (music
+ * tempo, e.g. Ghouls 'n Ghosts) overflows immediately without waiting for
+ * Core 1's 32-scanline audio batch. */
+static struct {
+  int clock;
+  int TA, TAL, TAC;
+  int TB, TBL, TBC;
+  UINT32 mode;
+  UINT16 address;
+  UINT8 status;
+  int active;
+} ym2612_c0;
+
+static void ym2612_c0_sync_from_st(void)
+{
+  ym2612_c0.clock = 0;
+  ym2612_c0.TA = ym2612.OPN.ST.TA;
+  ym2612_c0.TAL = ym2612.OPN.ST.TAL > 0 ? ym2612.OPN.ST.TAL : 1024;
+  ym2612_c0.TAC = ym2612.OPN.ST.TAC;
+  ym2612_c0.TB = ym2612.OPN.ST.TB;
+  ym2612_c0.TBL = ym2612.OPN.ST.TBL > 0 ? ym2612.OPN.ST.TBL : (256 << 4);
+  ym2612_c0.TBC = ym2612.OPN.ST.TBC;
+  ym2612_c0.mode = ym2612.OPN.ST.mode;
+  ym2612_c0.address = ym2612.OPN.ST.address;
+  ym2612_c0.status = ym2612.OPN.ST.status;
+}
+
+static inline void ym2612_c0_timer_advance(int target)
+{
+  if (target <= ym2612_c0.clock)
+    return;
+  int steps = (target - ym2612_c0.clock) / AUDIO_FREQ_DIVISOR;
+  if (steps <= 0)
+    return;
+  ym2612_c0.clock += steps * AUDIO_FREQ_DIVISOR;
+
+  if (ym2612_c0.mode & 0x01)
+  {
+    ym2612_c0.TAC -= steps;
+    if (ym2612_c0.TAC <= 0)
+    {
+      if (ym2612_c0.mode & 0x04)
+        ym2612_c0.status |= 0x01;
+      int tal = ym2612_c0.TAL > 0 ? ym2612_c0.TAL : 1;
+      do { ym2612_c0.TAC += tal; } while (ym2612_c0.TAC <= 0);
+    }
+  }
+  if (ym2612_c0.mode & 0x02)
+  {
+    ym2612_c0.TBC -= steps;
+    if (ym2612_c0.TBC <= 0)
+    {
+      if (ym2612_c0.mode & 0x08)
+        ym2612_c0.status |= 0x02;
+      int tbl = ym2612_c0.TBL > 0 ? ym2612_c0.TBL : 16;
+      do { ym2612_c0.TBC += tbl; } while (ym2612_c0.TBC <= 0);
+    }
+  }
+}
+
+void ym2612_c0_frame_sync(int frame_cycles)
+{
+  if (ym2612_c0.active)
+  {
+    ym2612_c0_timer_advance(frame_cycles);
+    ym2612_c0.clock = 0;
+  }
+}
+
 void YM2612ResetChip(void)
 {
     //printf("YM2612 reset chip\n");
@@ -1998,6 +2122,7 @@ void YM2612ResetChip(void)
   ym2612.OPN.ST.TAL = 1024;
 
   reset_channels(&ym2612.CH[0] , 6 );
+  ssg_active_mask = 0;
 
   for(i = 0xb6 ; i >= 0xb4 ; i-- )
   {
@@ -2009,6 +2134,8 @@ void YM2612ResetChip(void)
     OPNWriteReg(i      ,0);
     OPNWriteReg(i|0x100,0);
   }
+  ym2612_c0_sync_from_st();
+  ym2612_c0.active = 0;
 }
 
 /* YM2612 execution */
@@ -2042,6 +2169,15 @@ static inline void YM2612Update(int16_t *buffer, int length)
   refresh_fc_eg_chan(&ym2612.CH[4]);
   refresh_fc_eg_chan(&ym2612.CH[5]);
 
+  /* Active FM channel bitmask: any channel with all 4 operators EG_OFF stays off
+     for this run and outputs 0 (only a register write can key it on). */
+  unsigned int active_ch = 0;
+  for (int c = 0; c < 6; c++)
+    for (int o = 0; o < 4; o++)
+      if (ym2612.CH[c].SLOT[o].state != EG_OFF) { active_ch |= (1u << c); break; }
+  if (ym2612.OPN.SL3.key_csm || (ym2612.OPN.ST.mode & 0xC0) == 0x80)
+    active_ch = 0x3f;
+
   /* buffering */
   for(i=0; i < length ; i++)
   {
@@ -2054,24 +2190,43 @@ static inline void YM2612Update(int16_t *buffer, int length)
     out_fm[5] = 0;
 
     /* update SSG-EG output */
-    update_ssg_eg_channels(&ym2612.CH[0]);
+    if (ssg_active_mask)
+      update_ssg_eg_channels(&ym2612.CH[0]);
 
-    /* calculate FM */
-    if (!ym2612.dacen)
+    /* calculate FM (skip silent channels) */
     {
-      chan_calc(&ym2612.CH[0],6);
-    }
-    else
-    {
-      /* DAC Mode */
-      out_fm[5] = ym2612.dacout;
-      chan_calc(&ym2612.CH[0],5);
+      int nch = ym2612.dacen ? 5 : 6;
+      if (ym2612.dacen)
+        out_fm[5] = ym2612.dacout;
+      for (int c = 0; c < nch; c++)
+      {
+        FM_CH *CH = &ym2612.CH[c];
+        if (active_ch & (1u << c))
+          chan_calc(CH, 1);
+        else
+        {
+          CH->op1_out[0] = CH->op1_out[1];
+          CH->op1_out[1] = 0;
+          CH->mem_value = 0;
+        }
+      }
     }
 
     /* advance LFO */
     advance_lfo();
 
     /* advance envelope generator */
+#if YM2612_HALF_RATE
+    ym2612.OPN.eg_timer += 2;
+
+    /* EG is updated every 3 samples */
+    if (ym2612.OPN.eg_timer >= 3)
+    {
+      ym2612.OPN.eg_timer -= 3;
+      ym2612.OPN.eg_cnt++;
+      advance_eg_channels(&ym2612.CH[0], ym2612.OPN.eg_cnt);
+    }
+#else
     ym2612.OPN.eg_timer ++;
 
     /* EG is updated every 3 samples */
@@ -2081,6 +2236,7 @@ static inline void YM2612Update(int16_t *buffer, int length)
       ym2612.OPN.eg_cnt++;
       advance_eg_channels(&ym2612.CH[0], ym2612.OPN.eg_cnt);
     }
+#endif
     /* 14-bit accumulator channels outputs (range is -8192;+8191) */
     if (out_fm[0] > 8191) out_fm[0] = 8191;
     else if (out_fm[0] < -8192) out_fm[0] = -8192;
@@ -2145,7 +2301,11 @@ static inline void YM2612Update(int16_t *buffer, int length)
   }
 
   /* timer B control */
+#if YM2612_HALF_RATE
+  INTERNAL_TIMER_B(length * 2);
+#else
   INTERNAL_TIMER_B(length);
+#endif
 }
 
 void ym2612_run( int target) {
@@ -2168,14 +2328,8 @@ void ym2612_run( int target) {
 /* n = number  */
 /* a = address */
 /* v = value   */
-void YM2612Write(unsigned int a, unsigned int v,  int target)
+void YM2612WriteDirect(unsigned int a, unsigned int v)
 {
-  ym_log(__FUNCTION__," %06x : %02x",a,v);
-
-  //Sync
-  if (GWENESIS_AUDIO_ACCURATE == 1)
-    ym2612_run(target); 
-
   v &= 0xff;  /* adjust to 8 bit bus */
 
   switch( a )
@@ -2220,8 +2374,67 @@ void YM2612Write(unsigned int a, unsigned int v,  int target)
   }
 }
 
+void YM2612Write(unsigned int a, unsigned int v,  int target)
+{
+  ym_log(__FUNCTION__," %06x : %02x",a,v);
+
+  if (gwenesis_audio_queue_write(target, a, v))
+  {
+    if (!ym2612_c0.active)
+    {
+      ym2612_c0_sync_from_st();
+      ym2612_c0.active = 1;
+    }
+    if (a == 0)
+      ym2612_c0.address = v & 0xff;
+    else if (a == 2)
+      ym2612_c0.address = (v & 0xff) | 0x100;
+    else if ((ym2612_c0.address & 0x1fc) == 0x24)
+    {
+      ym2612_c0_timer_advance(target);
+      switch (ym2612_c0.address)
+      {
+        case 0x24:
+          ym2612_c0.TA = (ym2612_c0.TA & 0x03) | (((int)(v & 0xff)) << 2);
+          ym2612_c0.TAL = 1024 - ym2612_c0.TA;
+          break;
+        case 0x25:
+          ym2612_c0.TA = (ym2612_c0.TA & 0x3fc) | (v & 3);
+          ym2612_c0.TAL = 1024 - ym2612_c0.TA;
+          break;
+        case 0x26:
+          ym2612_c0.TB = v & 0xff;
+          ym2612_c0.TBL = (256 - ym2612_c0.TB) << 4;
+          break;
+        case 0x27:
+          if ((v & 1) && !(ym2612_c0.mode & 1))
+            ym2612_c0.TAC = ym2612_c0.TAL;
+          if ((v & 2) && !(ym2612_c0.mode & 2))
+            ym2612_c0.TBC = ym2612_c0.TBL;
+          ym2612_c0.status &= (UINT8)(~((v >> 4) & 0x03));
+          ym2612_c0.mode = v & 0xff;
+          break;
+      }
+    }
+    return;
+  }
+
+  ym2612_c0.active = 0;
+
+  //Sync
+  if (GWENESIS_AUDIO_ACCURATE == 1)
+    ym2612_run(target);
+
+  YM2612WriteDirect(a, v);
+}
+
 unsigned int YM2612Read(int target)
 {
+  if (ym2612_c0.active)
+  {
+    ym2612_c0_timer_advance(target);
+    return ym2612_c0.status & 0xff;
+  }
   // //Sync
   if (GWENESIS_AUDIO_ACCURATE == 1)
     ym2612_run(target);
@@ -2245,7 +2458,11 @@ void YM2612Config(unsigned char dac_bits) //,unsigned int AUDIO_FREQ_DIVISOR)
       ym2612.OPN.pan[i] = bitmask;
     }
   }
+#if YM2612_HALF_RATE
+  ym2612.divisor = AUDIO_FREQ_DIVISOR * 2;
+#else
   ym2612.divisor = AUDIO_FREQ_DIVISOR;
+#endif
 }
 
 void YM2612SaveRegs(uint8_t *regs)
@@ -2347,6 +2564,7 @@ void gwenesis_ym2612_save_state() {
 void gwenesis_ym2612_load_state() {
   SaveState* state = saveGwenesisStateOpenForRead("ym2612");
   saveGwenesisStateGetBuffer(state, "ym2612", &ym2612, sizeof(ym2612));
+  ym2612_c0_sync_from_st();
   m2 = saveGwenesisStateGet(state, "m2");
   c1 = saveGwenesisStateGet(state, "c1");
   c2 = saveGwenesisStateGet(state, "c2");
@@ -2354,4 +2572,9 @@ void gwenesis_ym2612_load_state() {
   saveGwenesisStateGetBuffer(state, "out_fm", out_fm, sizeof(out_fm));
   bitmask = saveGwenesisStateGet(state, "bitmask");
   saveGwenesisStateGetBuffer(state, "OPNREGS", OPNREGS, sizeof(OPNREGS));
+  ssg_active_mask = 0;
+  for (int c = 0; c < 6; c++)
+    for (int s = 0; s < 4; s++)
+      if (ym2612.CH[c].SLOT[s].ssg & 0x08)
+        ssg_active_mask |= (1u << ((c << 2) | s));
 }

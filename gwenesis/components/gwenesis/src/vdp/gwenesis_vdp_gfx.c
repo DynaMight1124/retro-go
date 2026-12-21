@@ -154,19 +154,45 @@ void gwenesis_vdp_set_buffer(unsigned short *ptr_screen_buffer)
  #define PIX7(P) ( ((P) & 0x0F000000 ) >>  24 )
 
 static inline __attribute__((always_inline))
+void sprite_plot_hipri(uint8_t *dst, uint8_t pix, uint8_t attrs)
+{
+  if (!pix)
+    return;
+  if ((*dst & PIXATTR_SPRITE) != 0) {
+    sprite_collision = true;
+    return;
+  }
+  *dst = attrs | pix;
+}
+
+static inline __attribute__((always_inline))
+void sprite_plot_lopri(uint8_t *dst, uint8_t pix, uint8_t attrs)
+{
+  if (!pix)
+    return;
+  if ((*dst & PIXATTR_SPRITE) != 0) {
+    sprite_collision = true;
+    if ((*dst & PIXATTR_SPRITE_HIPRI) != 0)
+      return;
+  }
+  if ((attrs & PIXATTR_HIPRI) == 0 && (*dst & PIXATTR_HIPRI) != 0)
+    return;
+  *dst = attrs | pix;
+}
+
+static inline __attribute__((always_inline))
 void draw_pattern_nofliph_sprite(uint8_t *scr, uint32_t p, uint8_t attrs)
 {
   if (p == 0) return;
 
-  /*  not transparent pixel to write AND not already a sprite*/
-  if (((PIX0(p))) && ((scr[0] & PIXATTR_SPRITE) == 0)) scr[0] = attrs | (PIX0(p));
-  if (((PIX1(p))) && ((scr[1] & PIXATTR_SPRITE) == 0)) scr[1] = attrs | (PIX1(p));
-  if (((PIX2(p))) && ((scr[2] & PIXATTR_SPRITE) == 0)) scr[2] = attrs | (PIX2(p));
-  if (((PIX3(p))) && ((scr[3] & PIXATTR_SPRITE) == 0)) scr[3] = attrs | (PIX3(p));
-  if (((PIX4(p))) && ((scr[4] & PIXATTR_SPRITE) == 0)) scr[4] = attrs | (PIX4(p));
-  if (((PIX5(p))) && ((scr[5] & PIXATTR_SPRITE) == 0)) scr[5] = attrs | (PIX5(p));
-  if (((PIX6(p))) && ((scr[6] & PIXATTR_SPRITE) == 0)) scr[6] = attrs | (PIX6(p));
-  if (((PIX7(p))) && ((scr[7] & PIXATTR_SPRITE) == 0)) scr[7] = attrs | (PIX7(p));
+  sprite_plot_hipri(&scr[0], PIX0(p), attrs);
+  sprite_plot_hipri(&scr[1], PIX1(p), attrs);
+  sprite_plot_hipri(&scr[2], PIX2(p), attrs);
+  sprite_plot_hipri(&scr[3], PIX3(p), attrs);
+  sprite_plot_hipri(&scr[4], PIX4(p), attrs);
+  sprite_plot_hipri(&scr[5], PIX5(p), attrs);
+  sprite_plot_hipri(&scr[6], PIX6(p), attrs);
+  sprite_plot_hipri(&scr[7], PIX7(p), attrs);
 }
 
 static inline __attribute__((always_inline))
@@ -174,50 +200,39 @@ void draw_pattern_fliph_sprite(uint8_t *scr, uint32_t p, uint8_t attrs)
 {
   if (p == 0) return;
 
-  /*  not transparent pixel to write AND not already a sprite*/
-  if (((PIX7(p))) && ((scr[0] & PIXATTR_SPRITE) == 0)) scr[0] = attrs | (PIX7(p));
-  if (((PIX6(p))) && ((scr[1] & PIXATTR_SPRITE) == 0)) scr[1] = attrs | (PIX6(p));
-  if (((PIX5(p))) && ((scr[2] & PIXATTR_SPRITE) == 0)) scr[2] = attrs | (PIX5(p));
-  if (((PIX4(p))) && ((scr[3] & PIXATTR_SPRITE) == 0)) scr[3] = attrs | (PIX4(p));
-  if (((PIX3(p))) && ((scr[4] & PIXATTR_SPRITE) == 0)) scr[4] = attrs | (PIX3(p));
-  if (((PIX2(p))) && ((scr[5] & PIXATTR_SPRITE) == 0)) scr[5] = attrs | (PIX2(p));
-  if (((PIX1(p))) && ((scr[6] & PIXATTR_SPRITE) == 0)) scr[6] = attrs | (PIX1(p));
-  if (((PIX0(p))) && ((scr[7] & PIXATTR_SPRITE) == 0)) scr[7] = attrs | (PIX0(p));
-
+  sprite_plot_hipri(&scr[0], PIX7(p), attrs);
+  sprite_plot_hipri(&scr[1], PIX6(p), attrs);
+  sprite_plot_hipri(&scr[2], PIX5(p), attrs);
+  sprite_plot_hipri(&scr[3], PIX4(p), attrs);
+  sprite_plot_hipri(&scr[4], PIX3(p), attrs);
+  sprite_plot_hipri(&scr[5], PIX2(p), attrs);
+  sprite_plot_hipri(&scr[6], PIX1(p), attrs);
+  sprite_plot_hipri(&scr[7], PIX0(p), attrs);
 }
 
 static inline __attribute__((always_inline))
 void draw_pattern_nofliph_sprite_over_planes(uint8_t *scr, uint32_t p, uint8_t attrs)
 {
-  if (p == 0) return; 
+  if (p == 0) return;
 
-  /* High priority */
   if (attrs & PIXATTR_HIPRI) {
-
-  /*  not transparent pixel to write AND not already a sprite*/
-  if (((PIX0(p))) && ((scr[0] & PIXATTR_SPRITE) == 0)) scr[0] = attrs | (PIX0(p));
-  if (((PIX1(p))) && ((scr[1] & PIXATTR_SPRITE) == 0)) scr[1] = attrs | (PIX1(p));
-  if (((PIX2(p))) && ((scr[2] & PIXATTR_SPRITE) == 0)) scr[2] = attrs | (PIX2(p));
-  if (((PIX3(p))) && ((scr[3] & PIXATTR_SPRITE) == 0)) scr[3] = attrs | (PIX3(p));
-  if (((PIX4(p))) && ((scr[4] & PIXATTR_SPRITE) == 0)) scr[4] = attrs | (PIX4(p));
-  if (((PIX5(p))) && ((scr[5] & PIXATTR_SPRITE) == 0)) scr[5] = attrs | (PIX5(p));
-  if (((PIX6(p))) && ((scr[6] & PIXATTR_SPRITE) == 0)) scr[6] = attrs | (PIX6(p));
-  if (((PIX7(p))) && ((scr[7] & PIXATTR_SPRITE) == 0)) scr[7] = attrs | (PIX7(p));
-
-  }
-  /* Low priority */
-  else {
-
-  /*  not transparent pixel to write AND not already a sprite or higher priority*/
-  if (((PIX0(p))) && ((scr[0] & PIXATTR_SPRITE_HIPRI) == 0)) scr[0] = attrs | (PIX0(p));
-  if (((PIX1(p))) && ((scr[1] & PIXATTR_SPRITE_HIPRI) == 0)) scr[1] = attrs | (PIX1(p));
-  if (((PIX2(p))) && ((scr[2] & PIXATTR_SPRITE_HIPRI) == 0)) scr[2] = attrs | (PIX2(p));
-  if (((PIX3(p))) && ((scr[3] & PIXATTR_SPRITE_HIPRI) == 0)) scr[3] = attrs | (PIX3(p));
-  if (((PIX4(p))) && ((scr[4] & PIXATTR_SPRITE_HIPRI) == 0)) scr[4] = attrs | (PIX4(p));
-  if (((PIX5(p))) && ((scr[5] & PIXATTR_SPRITE_HIPRI) == 0)) scr[5] = attrs | (PIX5(p));
-  if (((PIX6(p))) && ((scr[6] & PIXATTR_SPRITE_HIPRI) == 0)) scr[6] = attrs | (PIX6(p));
-  if (((PIX7(p))) && ((scr[7] & PIXATTR_SPRITE_HIPRI) == 0)) scr[7] = attrs | (PIX7(p));
-  
+    sprite_plot_hipri(&scr[0], PIX0(p), attrs);
+    sprite_plot_hipri(&scr[1], PIX1(p), attrs);
+    sprite_plot_hipri(&scr[2], PIX2(p), attrs);
+    sprite_plot_hipri(&scr[3], PIX3(p), attrs);
+    sprite_plot_hipri(&scr[4], PIX4(p), attrs);
+    sprite_plot_hipri(&scr[5], PIX5(p), attrs);
+    sprite_plot_hipri(&scr[6], PIX6(p), attrs);
+    sprite_plot_hipri(&scr[7], PIX7(p), attrs);
+  } else {
+    sprite_plot_lopri(&scr[0], PIX0(p), attrs);
+    sprite_plot_lopri(&scr[1], PIX1(p), attrs);
+    sprite_plot_lopri(&scr[2], PIX2(p), attrs);
+    sprite_plot_lopri(&scr[3], PIX3(p), attrs);
+    sprite_plot_lopri(&scr[4], PIX4(p), attrs);
+    sprite_plot_lopri(&scr[5], PIX5(p), attrs);
+    sprite_plot_lopri(&scr[6], PIX6(p), attrs);
+    sprite_plot_lopri(&scr[7], PIX7(p), attrs);
   }
 }
 
@@ -226,35 +241,25 @@ void draw_pattern_fliph_sprite_over_planes(uint8_t *scr, uint32_t p, uint8_t att
 {
   if (p == 0) return;
 
-  /* High priority */
   if (attrs & PIXATTR_HIPRI) {
-
-  /*  not transparent pixel to write AND not already a sprite*/
-  if (((PIX7(p))) && ((scr[0] & PIXATTR_SPRITE) == 0)) scr[0] = attrs | (PIX7(p));
-  if (((PIX6(p))) && ((scr[1] & PIXATTR_SPRITE) == 0)) scr[1] = attrs | (PIX6(p));
-  if (((PIX5(p))) && ((scr[2] & PIXATTR_SPRITE) == 0)) scr[2] = attrs | (PIX5(p));
-  if (((PIX4(p))) && ((scr[3] & PIXATTR_SPRITE) == 0)) scr[3] = attrs | (PIX4(p));
-  if (((PIX3(p))) && ((scr[4] & PIXATTR_SPRITE) == 0)) scr[4] = attrs | (PIX3(p));
-  if (((PIX2(p))) && ((scr[5] & PIXATTR_SPRITE) == 0)) scr[5] = attrs | (PIX2(p));
-  if (((PIX1(p))) && ((scr[6] & PIXATTR_SPRITE) == 0)) scr[6] = attrs | (PIX1(p));
-  if (((PIX0(p))) && ((scr[7] & PIXATTR_SPRITE) == 0)) scr[7] = attrs | (PIX0(p));
-
+    sprite_plot_hipri(&scr[0], PIX7(p), attrs);
+    sprite_plot_hipri(&scr[1], PIX6(p), attrs);
+    sprite_plot_hipri(&scr[2], PIX5(p), attrs);
+    sprite_plot_hipri(&scr[3], PIX4(p), attrs);
+    sprite_plot_hipri(&scr[4], PIX3(p), attrs);
+    sprite_plot_hipri(&scr[5], PIX2(p), attrs);
+    sprite_plot_hipri(&scr[6], PIX1(p), attrs);
+    sprite_plot_hipri(&scr[7], PIX0(p), attrs);
+  } else {
+    sprite_plot_lopri(&scr[0], PIX7(p), attrs);
+    sprite_plot_lopri(&scr[1], PIX6(p), attrs);
+    sprite_plot_lopri(&scr[2], PIX5(p), attrs);
+    sprite_plot_lopri(&scr[3], PIX4(p), attrs);
+    sprite_plot_lopri(&scr[4], PIX3(p), attrs);
+    sprite_plot_lopri(&scr[5], PIX2(p), attrs);
+    sprite_plot_lopri(&scr[6], PIX1(p), attrs);
+    sprite_plot_lopri(&scr[7], PIX0(p), attrs);
   }
-  /* Low priority */
-  else {
-
-  /*  not transparent pixel to write AND not already a sprite or higher priority*/
-  if (((PIX7(p))) && ((scr[0] & PIXATTR_SPRITE_HIPRI) == 0)) scr[0] = attrs | (PIX7(p));
-  if (((PIX6(p))) && ((scr[1] & PIXATTR_SPRITE_HIPRI) == 0)) scr[1] = attrs | (PIX6(p));
-  if (((PIX5(p))) && ((scr[2] & PIXATTR_SPRITE_HIPRI) == 0)) scr[2] = attrs | (PIX5(p));
-  if (((PIX4(p))) && ((scr[3] & PIXATTR_SPRITE_HIPRI) == 0)) scr[3] = attrs | (PIX4(p));
-  if (((PIX3(p))) && ((scr[4] & PIXATTR_SPRITE_HIPRI) == 0)) scr[4] = attrs | (PIX3(p));
-  if (((PIX2(p))) && ((scr[5] & PIXATTR_SPRITE_HIPRI) == 0)) scr[5] = attrs | (PIX2(p));
-  if (((PIX1(p))) && ((scr[6] & PIXATTR_SPRITE_HIPRI) == 0)) scr[6] = attrs | (PIX1(p));
-  if (((PIX0(p))) && ((scr[7] & PIXATTR_SPRITE_HIPRI) == 0)) scr[7] = attrs | (PIX0(p));
-  
-  }
-
 }
 
 /******************************************************************************
@@ -419,6 +424,8 @@ void draw_pattern_sprite(uint8_t *scr, uint16_t name, int paty) {
   else
     pattern = *(unsigned int *)(VRAM + ((name & 0x07FF) << 5) + (paty * 4));
 
+  if (pattern == 0) return;
+
   // Horizontal flip ?
   if (name & 0x0800)
     draw_pattern_fliph_sprite(scr, pattern, attrs);
@@ -453,6 +460,8 @@ void draw_pattern_sprite_over_planes(uint8_t *scr, uint16_t name, int paty) {
   else
     pattern = *(unsigned int *)(VRAM + ((name & 0x07FF) << 5) + (paty * 4));
 
+  if (pattern == 0) return;
+
   // Horizontal flip ?
   if (name & 0x0800)
     draw_pattern_fliph_sprite_over_planes (scr, pattern, attrs);
@@ -477,9 +486,12 @@ void draw_pattern_planeB(uint8_t *scr, uint16_t name, int paty) {
   else
     pattern = *(unsigned int *)(VRAM + ((name & 0x07FF) << 5) + (paty * 4));
 
-//  if ((*(unsigned int *)pattern) == 0 ) return;
- // uint8_t *pattern = VRAM + ((name << 5) & 0xFFFF); //) pat_addr;
-  //uint32_t pattern = VRAM[(name & 0x07FF) << 5]; //) pat_addr;
+  if (pattern == 0) {
+    uint32_t back4 = (uint32_t)gwenesis_vdp_regs[7] * 0x01010101u;
+    memcpy(scr, &back4, 4);
+    memcpy(scr + 4, &back4, 4);
+    return;
+  }
 
   // Horizontal flip ?
   if (name & 0x0800)
@@ -515,6 +527,8 @@ void draw_pattern_planeA(uint8_t *scr, uint16_t name, int paty) {
     pattern = *(unsigned int *)(VRAM + ((name & 0x07FF) << 5) + ((7 - paty) * 4)); //) pat_addr;
   else
     pattern = *(unsigned int *)(VRAM + ((name & 0x07FF) << 5) + (paty * 4));
+
+  if (pattern == 0) return;
 
   // Horizontal flip ?
   if (name & 0x0800)
@@ -572,7 +586,7 @@ void draw_line_b(int line)
   uint8_t *scr  = &render_buffer[PIX_OVERFLOW];
 
   unsigned int ntaddr = REG4_NAMETABLE_B;
-  uint16_t scrollx=FETCH16VRAM(get_hscroll_vram(line) + 2) & 0x3FF;
+  uint16_t scrollx = FETCH16VRAM(get_hscroll_vram(line) + 2) & 0x3FF;
   uint16_t *vsram = &VSRAM[1];
   uint8_t *end = scr + screen_width;
 
@@ -585,26 +599,28 @@ void draw_line_b(int line)
   uint8_t col = (scrollx >> 3) & ntw_mask;
   uint8_t patx = scrollx & 7;
 
+  uint16_t scrolly = *vsram + line;
+  uint8_t row = (scrolly >> 3) & nth_mask;
+  uint8_t paty = scrolly & 7;
+  unsigned int nt = ntaddr + row * ntwidth_x2;
+
   unsigned int numcell = 0;
   scr -= patx;
   while (scr < end) {
-    // Calculate vertical scrolling for the current line
-    uint16_t scrolly = *vsram + line;
-    uint8_t row = (scrolly >> 3) & nth_mask;
-    uint8_t paty = scrolly & 7;
-
-   // unsigned int nt = ntaddr + row * (2 * ntwidth);
-    unsigned int nt = ntaddr + row * ntwidth_x2;
-
     draw_pattern_planeB(scr, FETCH16VRAM(nt + col * 2), paty);
     col = (col + 1) & ntw_mask;
     scr += 8;
     numcell++;
 
     // If per-column scrolling is active, increment VSRAM pointer
-    if (column_scrolling && (numcell & 1) == 0)
+    if (column_scrolling && (numcell & 1) == 0) {
       vsram += 2;
+      scrolly = *vsram + line;
+      row = (scrolly >> 3) & nth_mask;
+      paty = scrolly & 7;
+      nt = ntaddr + row * ntwidth_x2;
     }
+  }
 }
 /******************************************************************************
  *
@@ -618,7 +634,7 @@ void draw_line_aw(int line) {
   uint8_t *scr  = &render_buffer[PIX_OVERFLOW];
 
   unsigned int ntaddr = REG2_NAMETABLE_A;
-  uint16_t scrollx=FETCH16VRAM(get_hscroll_vram(line) + 0) & 0x3FF;
+  uint16_t scrollx = FETCH16VRAM(get_hscroll_vram(line) + 0) & 0x3FF;
   uint16_t *vsram = &VSRAM[0];
 
   // Check if we are in the window region only
@@ -633,7 +649,7 @@ void draw_line_aw(int line) {
   int Window_first = Window_firstcol;
 
   if (window_down) {
-    if (line > Window_line) {
+    if (line >= Window_line) {
       PlanA_first = PlanA_last = 0;
       Window_last = screen_width;
       Window_first = 0;
@@ -657,29 +673,33 @@ void draw_line_aw(int line) {
   // Invert horizontal scrolling (because it goes right, but we need to offset
   // of the first screen pixel)
   scrollx = -scrollx;
-  uint8_t col = (scrollx >> 3) & ntw_mask;
+  uint8_t col = ((scrollx + PlanA_first) >> 3) & ntw_mask;
   uint8_t patx = scrollx & 7;
+  if (column_scrolling && PlanA_first)
+    vsram += (PlanA_first >> 4) * 2;
+
+  uint16_t scrolly = *vsram + line;
+  uint8_t row_a = (scrolly >> 3) & nth_mask;
+  uint8_t paty_a = scrolly & 7;
+  unsigned int nt_a = ntaddr + row_a * ntwidth_x2;
 
   unsigned int numcell = 0;
   pos -= patx;
   while (pos < end) {
-    // Calculate vertical scrolling for the current line
-    uint16_t scrolly = *vsram + line;
-    uint8_t row = (scrolly >> 3) & nth_mask;
-    uint8_t paty = scrolly & 7;
-
-   // unsigned int nt = ntaddr + row * (2 * ntwidth);
-    unsigned int nt = ntaddr + row * ntwidth_x2;
-
-    draw_pattern_planeA(pos, FETCH16VRAM(nt + col * 2), paty);
+    draw_pattern_planeA(pos, FETCH16VRAM(nt_a + col * 2), paty_a);
 
     col = (col + 1) & ntw_mask;
     pos += 8;
     numcell++;
 
     // If per-column scrolling is active, increment VSRAM pointer
-    if (column_scrolling && (numcell & 1) == 0)
+    if (column_scrolling && (numcell & 1) == 0) {
       vsram += 2;
+      scrolly = *vsram + line;
+      row_a = (scrolly >> 3) & nth_mask;
+      paty_a = scrolly & 7;
+      nt_a = ntaddr + row_a * ntwidth_x2;
+    }
   }
 
   // Second Draw Window Plane
@@ -692,10 +712,11 @@ void draw_line_aw(int line) {
 
   unsigned int nt = base_w + row * wdwidth_x2 + Window_first / 4;
 
+  uint8_t *wpos = scr + Window_first;
   for (int i = Window_first / 8; i < Window_last / 8; ++i) {
-    draw_pattern_planeA(end, FETCH16VRAM(nt), paty);
+    draw_pattern_planeA(wpos, FETCH16VRAM(nt), paty);
     nt += 2;
-    end += 8;
+    wpos += 8;
   }
 }
 
@@ -729,27 +750,21 @@ void draw_sprites_over_planes(int line)
     int sidx = 0, num_sprites = 0, num_pixels = 0;
     for (int i = 0; (i < SPRITE_TABLE_SIZE) && sidx < (SPRITE_TABLE_SIZE); ++i)
     {
-        uint8_t *table = start_table + sidx*8;
         uint8_t *cache = SAT_CACHE + sidx*8;
-        //uint8_t *cache = start_table + sidx*8;
-        
 
-        int sy = ((cache[0] & 0x3) << 8) | cache[1];
-        int sx = ((table[6] & 0x3) << 8) | table[7];
-        uint16_t name = (table[4] << 8) | table[5];
-
-
+        int sy = ((cache[0] & 0x1) << 8) | cache[1];
         int sh = BITS(cache[2], 0, 2) + 1;
         int link = BITS(cache[3], 0, 7);
-
-        int isflipv = table[4] & 0x10;
-        int isfliph = table[4] & 0x8;
-
-        int sw = BITS(table[2], 2, 2) + 1;
 
         sy -= 128;
         if ((line >= sy) && (line < sy+sh*8))
         {
+            uint8_t *table = start_table + sidx*8;
+            int sx = ((table[6] & 0x1) << 8) | table[7];
+            uint16_t name = (table[4] << 8) | table[5];
+            int isflipv = table[4] & 0x10;
+            int isfliph = table[4] & 0x8;
+            int sw = BITS(table[2], 2, 2) + 1;
             // Sprite masking: a sprite on column 0 masks
             // any lower-priority sprite, but with the following conditions
             //   * it only works from the second visible sprite on each line
@@ -841,8 +856,8 @@ void draw_sprites(int line)
 
     //uint8_t *cache = SAT_CACHE + sidx * 8;
 
-    int sy = ((cache[0] & 0x3) << 8) | cache[1];
-    int sx = ((table[6] & 0x3) << 8) | table[7];
+    int sy = ((cache[0] & 0x1) << 8) | cache[1];
+    int sx = ((table[6] & 0x1) << 8) | table[7];
     uint16_t name = (table[4] << 8) | table[5];
 
     int sh = BITS(cache[2], 0, 2) + 1;
@@ -921,25 +936,30 @@ void draw_sprites(int line)
  ******************************************************************************/
 //static unsigned short current_line[320];
 
-void gwenesis_vdp_render_config()
+void gwenesis_vdp_update_playfield_size(void)
 {
     mode_h40 = REG12_MODE_H40;
-    mode_pal = REG1_PAL;
 
     int ntwidth = BITS(gwenesis_vdp_regs[16], 0, 2);
     int ntheight = BITS(gwenesis_vdp_regs[16], 4, 2);
     ntwidth = (ntwidth + 1) * 32;
     ntheight = (ntheight + 1) * 32;
-    ntw_mask = ntwidth - 1;
-    nth_mask = ntheight - 1;
-    ntwidth_x2= ntwidth *2;
-
-    // Window & A planes separation
+    ntw_mask = (uint16_t)(ntwidth - 1);
+    nth_mask = (uint16_t)(ntheight - 1);
+    ntwidth_x2 = (uint16_t)(ntwidth * 2);
 
     if (mode_h40)
         base_w = ((REG3_NAMETABLE_W & 0x1e) << 11);
     else
         base_w = ((REG3_NAMETABLE_W & 0x1f) << 11);
+}
+
+void gwenesis_vdp_render_config()
+{
+    mode_pal = REG1_PAL;
+    gwenesis_vdp_update_playfield_size();
+
+    // Window & A planes separation
 
 
     bool window_right = BIT(gwenesis_vdp_regs[17], 7);

@@ -1,5 +1,18 @@
 cmake_minimum_required(VERSION 3.5)
 set(COMPONENTS "main retro-go gwenesis")
 set(RG_ENABLE_NETWORKING 0)
+
+if("$ENV{IDF_TARGET}" STREQUAL "esp32s3" AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults.esp32s3")
+    set(_gwenesis_overlay "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults.esp32s3")
+    file(MD5 "${_gwenesis_overlay}" _gwenesis_overlay_hash)
+    string(SUBSTRING "${_gwenesis_overlay_hash}" 0 8 _gwenesis_overlay_hash)
+    if(DEFINED ENV{SDKCONFIG_DEFAULTS} AND NOT "$ENV{SDKCONFIG_DEFAULTS}" STREQUAL "")
+        set(SDKCONFIG_DEFAULTS "$ENV{SDKCONFIG_DEFAULTS};${_gwenesis_overlay}")
+    else()
+        set(SDKCONFIG_DEFAULTS "${_gwenesis_overlay}")
+    endif()
+    set(SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig.esp32s3.${_gwenesis_overlay_hash}")
+endif()
+
 include(../base.cmake)
 project(gwenesis)

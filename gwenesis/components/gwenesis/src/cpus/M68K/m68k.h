@@ -161,9 +161,33 @@
 	extern unsigned char M68K_RAM[];
 #endif
 
-#define FETCH8ROM(A) ((ROM_DATA[((A) ^ 1)]))
-#define FETCH16ROM(A) ((*(unsigned short *)&ROM_DATA[(A)]))
-#define FETCH32ROM(A) ( (*(unsigned int *)&ROM_DATA[(A)] << 16) | (*(unsigned int *)&ROM_DATA[(A)] >> 16) )
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#define FETCH8ROM(A) ((ROM_DATA[(((A)&0x003FFFFF) ^ 1)]))
+#define FETCH16ROM(A) ((*(unsigned short *)&ROM_DATA[((A)&0x003FFFFF)]))
+#define FETCH32ROM(A) ( (*(unsigned int *)&ROM_DATA[((A)&0x003FFFFF)] << 16) | (*(unsigned int *)&ROM_DATA[((A)&0x003FFFFF)] >> 16) )
+#else
+extern int gwenesis_ssf2_enabled;
+extern unsigned char gwenesis_ssf2_banks[8];
+static inline unsigned int gwenesis_ssf2_rom_phys(unsigned int a)
+{
+  if (a < 0x400000u)
+    return ((unsigned int)gwenesis_ssf2_banks[(a >> 19) & 7u] << 19) | (a & 0x7FFFFu);
+  return a;
+}
+#define FETCH8ROM(A) (__builtin_expect(gwenesis_ssf2_enabled, 0) \
+    ? (ROM_DATA[gwenesis_ssf2_rom_phys((A)) ^ 1u]) \
+    : (ROM_DATA[(((A)&0x003FFFFF) ^ 1u)]))
+#define FETCH16ROM(A) (__builtin_expect(gwenesis_ssf2_enabled, 0) \
+    ? (*(unsigned short *)&ROM_DATA[gwenesis_ssf2_rom_phys((A))]) \
+    : (*(unsigned short *)&ROM_DATA[((A)&0x003FFFFF)]))
+#define FETCH32ROM(A) (__builtin_expect(gwenesis_ssf2_enabled, 0) \
+    ? ( (*(unsigned int *)&ROM_DATA[gwenesis_ssf2_rom_phys((A))] << 16) | (*(unsigned int *)&ROM_DATA[gwenesis_ssf2_rom_phys((A))] >> 16) ) \
+    : ( (*(unsigned int *)&ROM_DATA[((A)&0x003FFFFF)] << 16) | (*(unsigned int *)&ROM_DATA[((A)&0x003FFFFF)] >> 16) ))
+#endif
 
 #if GNW_TARGET_MARIO !=0 || GNW_TARGET_ZELDA!=0
 
@@ -312,7 +336,7 @@ typedef struct
 
 typedef struct
 {
-  cpu_memory_map memory_map[256]; /* memory mapping */
+  /* cpu_memory_map memory_map[256]; */ /* unused by gwenesis */
 
   cpu_idle_t poll;      /* polling detection */
 
@@ -340,7 +364,9 @@ typedef struct
   uint instr_mode;      /* Stores whether we are in instruction mode or group 0/1 exception mode */
   uint run_mode;        /* Stores whether we are processing a reset, bus error, address error, or something else */
   uint aerr_enabled;    /* Enables/deisables address error checks at runtime */
+#if M68K_EMULATE_ADDRESS_ERROR
   jmp_buf aerr_trap;    /* Address error jump */
+#endif
   uint aerr_address;    /* Address error location */
   uint aerr_write_mode; /* Address error write mode */
   uint aerr_fc;         /* Address error FC code */

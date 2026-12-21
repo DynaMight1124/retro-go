@@ -24,7 +24,7 @@ __license__ = "GPLv3"
 #include <stdio.h>
 #include <string.h>
 
-#define MAX_ROM_SIZE 0x800000
+#define MAX_ROM_SIZE 0x2000000
 #define MAX_RAM_SIZE 0x10000
 #define MAX_Z80_RAM_SIZE 8192
 
@@ -45,7 +45,7 @@ __license__ = "GPLv3"
 
 #define GWENESIS_AUDIO_ACCURATE 0
 
-#define Z80_FREQ_DIVISOR 14     // Frequency divisor to Z80 clock
+#define Z80_FREQ_DIVISOR 15     // Frequency divisor to Z80 clock
 #define VDP_CYCLES_PER_LINE 3420// VDP Cycles per Line
 #define SCREEN_WIDTH 320
 
@@ -70,7 +70,10 @@ enum mapped_address
     Z80_CTRL,
     TMSS_CTRL,
     VDP_ADDR,
-    RAM_ADDR
+    RAM_ADDR,
+    SRAM_ADDR,
+    SRAM_CTRL,
+    SSF2_BANK_CTRL
 };
 
 enum gwenesis_bus_pad_button
@@ -95,7 +98,25 @@ void power_on();
 void reset_emulation();
 void set_region();
 
+enum gwenesis_region
+{
+    GWENESIS_REGION_AUTO = 0,
+    GWENESIS_REGION_US,
+    GWENESIS_REGION_JAPAN,
+    GWENESIS_REGION_EUROPE
+};
+extern int gwenesis_region_override;
+
 void gwenesis_bus_save_state();
 void gwenesis_bus_load_state();
+
+unsigned char *gwenesis_sram_get_data(size_t *size);
+int gwenesis_sram_is_dirty(void);
+void gwenesis_sram_clear_dirty(void);
+void gwenesis_sram_mark_dirty(void);
+
+extern int gwenesis_ssf2_enabled;
+extern unsigned char gwenesis_ssf2_banks[8];
+extern unsigned int gwenesis_rom_length;
 
 #endif

@@ -42,6 +42,9 @@ __license__ = "GPLv3"
 void vdpm_log(const char *subs, const char *fmt, ...) {
   extern int frame_counter;
   extern int scan_line;
+extern int system_clock;
+extern int lines_per_frame;
+extern int screen_height;
 
   va_list va;
 
@@ -85,6 +88,9 @@ int command_word_pending = 0;
 unsigned short gwenesis_vdp_status = 0x3C00;
 
 extern int scan_line;
+extern int system_clock;
+extern int lines_per_frame;
+extern int screen_height;
 
 // Define DMA
 //static unsigned int dma_length;
@@ -161,7 +167,7 @@ void gwenesis_vdp_reset() {
   code_reg = 0;
   hint_pending = 0;
   // _vcounter = 0;
-  gwenesis_vdp_status = 0x3C00;
+  gwenesis_vdp_status = 0x3C00 | ((gwenesis_io_read_ctrl(0) & 0x40) ? 1 : 0);
   // //line_counter_interrupt = 0;
   hvcounter_latched = 0;
 
@@ -179,27 +185,45 @@ void gwenesis_vdp_reset() {
 //static inline __attribute__((always_inline))
 int gwenesis_vdp_hcounter()
 {
-    int mclk = m68k_cycles_run() ;
+    int elapsed = m68k_cycles_master() - system_clock;
+    if (elapsed < 0)
+        elapsed = 0;
+    elapsed %= (int)VDP_CYCLES_PER_LINE;
     int pixclk;
 
     // Accurate 9-bit hcounter emulation, from timing posted here:
     // http://gendev.spritesmind.net/forum/viewtopic.php?p=17683#17683
     if (REG12_MODE_H40)
     {
-        pixclk = mclk * 420 / VDP_CYCLES_PER_LINE;
+        pixclk = elapsed * 420 / (int)VDP_CYCLES_PER_LINE;
         pixclk += 0xD;
         if (pixclk >= 0x16D)
             pixclk += 0x1C9 - 0x16D;
     }
     else
     {
-        pixclk = mclk * 342 / VDP_CYCLES_PER_LINE;
+        pixclk = elapsed * 342 / (int)VDP_CYCLES_PER_LINE;
         pixclk += 0xB;
         if (pixclk >= 0x128)
             pixclk += 0x1D2 - 0x128;
     }
 
     return pixclk & 0x1FF;
+}
+
+static int vdp_vc_from_phy_line(int phy_line)
+{
+    int vc = phy_line;
+    int VERSION_PAL = gwenesis_vdp_status & 1;
+
+    if (VERSION_PAL && mode_pal && (vc >= 267))
+        vc = phy_line - 58;
+    else if (VERSION_PAL && (mode_pal == 0) && (vc >= 259))
+        vc = phy_line - 42;
+    else if ((VERSION_PAL == 0) && (vc >= 235))
+        vc = phy_line - 6;
+    assert(vc < 0x200);
+    return vc;
 }
 
 /******************************************************************************
@@ -211,29 +235,13 @@ int gwenesis_vdp_hcounter()
 //static inline __attribute__((always_inline))
 int gwenesis_vdp_vcounter()
 {
+    int elapsed = m68k_cycles_master() - system_clock;
+    if (elapsed < 0)
+        elapsed = 0;
+    int delta = elapsed / (int)VDP_CYCLES_PER_LINE;
+    int phy_line = (scan_line + delta) % lines_per_frame;
 
-    int vc = scan_line;
-    int VERSION_PAL = gwenesis_vdp_status & 1;
-
-    /*
-    if (VERSION_PAL && mode_pal && (vc >= 0x10B))
-        vc += 0x1D2 - 0x10B;
-    else if (VERSION_PAL && (mode_pal==0) && (vc >= 0x103))
-        vc += 0x1CA - 0x103;
-    else if ((VERSION_PAL ==0 ) && (vc >= 0xEB))
-        vc += 0x1E5 - 0xEB;
-    assert(vc < 0x200);
-    */
-    if (VERSION_PAL && mode_pal && (vc >= 267))
-        vc = scan_line - 58; 
-    else if (VERSION_PAL && (mode_pal==0) && (vc >= 259))
-        vc = scan_line  - 42;
-    else if ((VERSION_PAL == 0 ) && (vc >= 235))
-        vc = scan_line -6;
-    assert(vc < 0x200);
-
-   // printf("VERSION_PAL:%d , mode_pal:%d,line:%d,vc:%d\n",VERSION_PAL,mode_pal,scan_line,vc);
-    return vc;
+    return vdp_vc_from_phy_line(phy_line);
 }
 /******************************************************************************
  *
@@ -260,18 +268,16 @@ unsigned short gwenesis_vdp_hvcounter()
 //static inline __attribute__((always_inline))
 bool vblank(void)
 {
-    int vc = gwenesis_vdp_vcounter();
- //  printf("vc=%d,REG1_DISP_ENABLED=%d,VBLAN?%d\n",vc,REG1_DISP_ENABLED,
-  // mode_pal?((vc >= 0xF0) && (vc < 0x1FF)):((vc >= 0xE0) && (vc < 0x1FF)));
+    /* Status-register VBLANK uses frame-loop scan_line (not cycle-ahead VC). */
+    int vc = vdp_vc_from_phy_line(scan_line);
 
-    if (REG1_DISP_ENABLED ==0)
+    if (REG1_DISP_ENABLED == 0)
         return true;
 
     if (mode_pal)
         return ((vc >= 0xF0) && (vc < 0x1FF));
     else
         return ((vc >= 0xE0) && (vc < 0x1FF));
-        
 }
 
 /******************************************************************************
@@ -293,7 +299,6 @@ static inline __attribute__((always_inline)) void gwenesis_vdp_register_w(int re
     // Writing a register clear the first command word
     // (see sonic3d intro wrong colors, and vdpfifotesting)
     code_reg &= ~0x3;
-    address_reg &= ~0x3FFF;
 
     switch (reg)
     {
@@ -310,6 +315,15 @@ static inline __attribute__((always_inline)) void gwenesis_vdp_register_w(int re
           hvcounter_latched = 0;
         }
 
+        if (hint_pending && m68k.int_level != (6 << 8))
+            m68k_set_irq(REG0_LINE_INTERRUPT ? 4 : 0);
+
+        break;
+
+    case 3:
+    case 12:
+    case 16:
+        gwenesis_vdp_update_playfield_size();
         break;
     }
 }
@@ -357,7 +371,8 @@ unsigned short status_register_r(void)
     // TODO: FIFO not emulated
     status |= STATUS_FIFO_EMPTY;
 
-    // VBLANK bit
+    /* Recompute VBLANK from beam position; do not inherit stale bit. */
+    status &= (unsigned short)~STATUS_VBLANK;
     if (vblank())
         status |= STATUS_VBLANK;
 
@@ -377,6 +392,9 @@ unsigned short status_register_r(void)
         status |= STATUS_SPRITEOVERFLOW;
     if (sprite_collision)
         status |= STATUS_SPRITECOLLISION;
+
+    /* Hardware clears sprite collision flag on status read. */
+    sprite_collision = false;
 
     if (mode_pal)
        status |= STATUS_PAL;
@@ -455,6 +473,7 @@ void gwenesis_vdp_dma_fill(unsigned short value)
       CRAM565[0xC0 + ((address_reg & 0x7f) >> 1)] = pixel;
 
       address_reg += REG15_DMA_INCREMENT;
+      address_reg &= 0x7F;
       src_addr_low++;
     } while (--dma_length);
     break;
@@ -779,10 +798,48 @@ void gwenesis_vdp_control_port_write(unsigned int value)
       // gwenesis_vdp_status |= 0x2;
       switch (REG23_DMA_TYPE) {
       case 0:
-      case 1:
+      case 1: {
+        int dma_len = REG19_DMA_LENGTH;
+        if (dma_len == 0) dma_len = 0x10000;
 
         gwenesis_vdp_dma_m68k();
+
+        /* Bus stall: M68K is halted during DMA (display off or active display). */
+        unsigned int stall = 0;
+        if (!REG1_DISP_ENABLED) {
+          unsigned int bytes_per_line = REG12_MODE_H40 ? 204u : 166u;
+          int dest = code_reg & 0x0F;
+          if (dest == 0 || dest == 4) {
+            bytes_per_line = REG12_MODE_H40 ? 198u : 161u;
+            stall = (unsigned int)dma_len * (unsigned int)VDP_CYCLES_PER_LINE / bytes_per_line;
+          } else {
+            stall = (unsigned int)dma_len * 2u * (unsigned int)VDP_CYCLES_PER_LINE / bytes_per_line;
+          }
+        } else if (scan_line < screen_height) {
+          int active_lines_left = screen_height - scan_line;
+          int words_in_active   = active_lines_left * 16;
+          if (dma_len <= words_in_active) {
+            stall = (unsigned int)dma_len * (unsigned int)(VDP_CYCLES_PER_LINE / 16);
+          } else {
+            unsigned int active_stall = (unsigned int)active_lines_left * VDP_CYCLES_PER_LINE;
+            unsigned int vblank_words = (unsigned int)(dma_len - words_in_active);
+            unsigned int vblank_bytes_per_line = REG12_MODE_H40 ? 204u : 166u;
+            unsigned int vblank_stall = vblank_words * 2u * (unsigned int)VDP_CYCLES_PER_LINE / vblank_bytes_per_line;
+            stall = active_stall + vblank_stall;
+          }
+        }
+        if (stall > 0) {
+          unsigned int frame_end = (unsigned int)lines_per_frame * (unsigned int)VDP_CYCLES_PER_LINE;
+          unsigned int cpu_pos = (unsigned int)m68k_cycles_master();
+          if (cpu_pos < frame_end) {
+            unsigned int max_stall = frame_end - cpu_pos;
+            if (stall > max_stall)
+              stall = max_stall;
+            m68k.cycles += (int)stall;
+          }
+        }
         break;
+      }
 
       case 2:
 
@@ -832,6 +889,7 @@ void gwenesis_vdp_write_data_port_16(unsigned int value)
         switch (code_reg & 0xF)
         {
         case 0x1: /* VRAM write */
+        case 0x9:
             //vdpm_log(__FUNCTION__,"VRAM write : addr:%x increment:%d value:%04x",
              // address_reg, REG15_DMA_INCREMENT, value);
             gwenesis_vdp_vram_write(address_reg& 0xFFFF, (value >> 8) & 0xFF);
@@ -841,6 +899,7 @@ void gwenesis_vdp_write_data_port_16(unsigned int value)
 
             break;
         case 0x3: /* CRAM write */
+        case 0x7:
             //vdpm_log(__FUNCTION__,"CRAM write : addr:%x increment:%d value:%04x",
              // address_reg, REG15_DMA_INCREMENT, value);
             CRAM[(address_reg & 0x7f) >> 1] = value;
@@ -878,10 +937,8 @@ void gwenesis_vdp_write_data_port_16(unsigned int value)
         case 0x8: // Write operation after setting up
                   // Makes Compatible with Alladin and Ecco 2
             break;
-        case 0x9: // VDP FIFO TEST
-            break;
         default:
-            printf("VDP Data Port invalid");
+            printf("VDP Data Port invalid: %x\n", code_reg & 0xF);
         }
 
     /* if a DMA is scheduled, do it */
@@ -941,7 +998,7 @@ unsigned int gwenesis_vdp_read_memory_16(unsigned int address)
       return gwenesis_vdp_read_data_port_16();
     else if (address < 0x8)
       return status_register_r();
-    else if (address < 0xf)
+    else if (address < 0x10)
       return gwenesis_vdp_hvcounter();
     else 
       return 0xff;
