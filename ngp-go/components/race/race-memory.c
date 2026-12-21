@@ -25,7 +25,8 @@
 
 unsigned char *mainram = NULL;
 unsigned char *cpurom = NULL;
-const unsigned char *mainrom = NULL;
+unsigned char *mainrom = NULL;
+size_t mainrom_size = 0;
 unsigned char *cpuram = NULL;
 unsigned char ldcRegs[64];
 
@@ -299,6 +300,8 @@ void ngp_mem_free(void)
         s_cpuram_2208 = NULL;
     }
     cpuram = NULL;
+    mainrom = NULL;
+    mainrom_size = 0;
 }
 
 void ngp_mem_init(void)
@@ -378,7 +381,7 @@ void ngp_mem_init(void)
     mainram[0x4004] = 0xFF;
     mainram[0x4005] = 0xFF;
     mainram[0x4006] = 0xC6;
-    for (i = 0; i < 5; ++i)
+    for (i = 0; i < 6; ++i)
     {
         mainram[0x4101 + 4 * i] = 0x07;
         mainram[0x4102 + 4 * i] = 0x07;
@@ -410,10 +413,11 @@ void ngp_mem_init(void)
     z80PortReadB = z80ngpPortReadB;
 }
 
-bool ngp_mem_set_rom(const void *rom_base, size_t rom_len)
+bool ngp_mem_set_rom(void *rom_base, size_t rom_len)
 {
     if (!rom_base || rom_len == 0)
         return false;
-    mainrom = (const unsigned char *)rom_base;
+    mainrom = (unsigned char *)rom_base;
+    mainrom_size = rom_len;
     return true;
 }

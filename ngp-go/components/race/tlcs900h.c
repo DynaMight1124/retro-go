@@ -33,6 +33,14 @@
 #include <string.h>
 #include <time.h>
 #include <esp_attr.h>
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#ifdef CONFIG_IDF_TARGET_ESP32
+#define TLCS_OP_IRAM IRAM_ATTR
+#else
+#define TLCS_OP_IRAM
+#endif
 #include <retro_inline.h>
 #include "tlcs900h.h"
 #define TLCS_MEMORY_HOT_ATTR IRAM_ATTR
@@ -267,13 +275,25 @@ static INLINE void mem_writeB(unsigned int addr, unsigned char data)
 static INLINE void tlcsFastMemWriteB(unsigned int addr,unsigned char data)
 {
     //Flavor:  I think we're getting carried away with this addr&0xFFFFFF junk.  It's all over, now.  :(
-	mainram[((addr&0xFFFFFF)-0x00004000)] = data;
+    const unsigned int masked = addr & 0xFFFFFFu;
+    const unsigned int off = masked - 0x00004000u;
+    if (__builtin_expect(off >= 0x10000u, 0))
+        return;
+    if (__builtin_expect((masked - 0x8100u) < 0x300u || masked == 0x8012u, 0))
+        ngp_palette_dirty = 1;
+    mainram[off] = data;
 }
 
 static INLINE void tlcsFastMemWriteW(unsigned int addr, unsigned short data)
 {
     //Flavor:  I think we're getting carried away with this addr&0xFFFFFF junk.  It's all over, now.  :(
-    unsigned char*ram = mainram+((addr&0xFFFFFF)-0x00004000);
+    const unsigned int masked = addr & 0xFFFFFFu;
+    const unsigned int off = masked - 0x00004000u;
+    if (__builtin_expect(off >= 0xFFFFu, 0))
+        return;
+    if (__builtin_expect((masked - 0x8100u) < 0x300u || masked == 0x8012u, 0))
+        ngp_palette_dirty = 1;
+    unsigned char*ram = mainram+off;
     if (((uintptr_t)ram)&0x1)
     {
         *(ram++) = data;
@@ -286,7 +306,13 @@ static INLINE void tlcsFastMemWriteW(unsigned int addr, unsigned short data)
 static INLINE void tlcsFastMemWriteL(unsigned int addr, unsigned int data)
 {
     //Flavor:  I think we're getting carried away with this addr&0xFFFFFF junk.  It's all over, now.  :(
-    unsigned char*ram = mainram+((addr&0xFFFFFF)-0x00004000);
+    const unsigned int masked = addr & 0xFFFFFFu;
+    const unsigned int off = masked - 0x00004000u;
+    if (__builtin_expect(off >= 0xFFFDu, 0))
+        return;
+    if (__builtin_expect((masked - 0x8100u) < 0x300u || masked == 0x8012u, 0))
+        ngp_palette_dirty = 1;
+    unsigned char*ram = mainram+off;
     if (((uintptr_t)ram)&0x3)
     {
         *(ram++) = data;
@@ -363,7 +389,7 @@ static INLINE void tlcsMemWriteBaddrB(unsigned char addr, unsigned char data)
 static INLINE void tlcsMemWriteW(unsigned int addr, unsigned short data)
 {
     //Flavor:  I think we're getting carried away with this addr&0xFFFFFF junk.  It's all over, now.  :(
-    if ((addr&0xFFFFFF)>0x00003fff && (addr&0xFFFFFF)<0x00018000)
+    if ((addr&0xFFFFFF)>0x00003fff && (addr&0xFFFFFF)<0x00013fff)
     {
         tlcsFastMemWriteW(addr, data);
     }
@@ -389,26 +415,16 @@ static INLINE void tlcsMemWriteL(unsigned int addr, unsigned int data)
 {
    //Flavor:  I think we're getting carried away with this addr&0xFFFFFF junk.  It's all over, now.  :(
    addr&=0xFFFFFF;
-   if (addr>0x00003fff && addr<0x00018000)
+   if (addr>0x00003fff && addr<0x00013ffd)
    {
       tlcsFastMemWriteL(addr, data);
    }
-   // tlcsFastMemWriteB() writes to
-   // mainram[((addr&0xFFFFFF)-0x00004000)]
-   // > If (addr + 3) is greater than mainram
-   //   size ((64+32+128)*1024) then buffer
-   //   will overflow and core will likely
-   //   segfault
-   // > This should in theory never happen,
-   //   but it occurs randomly in some games.
-   //   Until the root cause is identified,
-   //   just place a guard here...
-   else if (addr < 0x0003C000 - 3)
+   else
    {
       tlcsMemWriteB(addr, (unsigned char)(data & 0xFF));
-      tlcsFastMemWriteB(addr+1, (unsigned char)((data>>8) & 0xFF));
-      tlcsFastMemWriteB(addr+2, (unsigned char)((data>>16) & 0xFF));
-      tlcsFastMemWriteB(addr+3, (unsigned char)((data>>24) & 0xFF));
+      tlcsMemWriteB(addr+1, (unsigned char)((data>>8) & 0xFF));
+      tlcsMemWriteB(addr+2, (unsigned char)((data>>16) & 0xFF));
+      tlcsMemWriteB(addr+3, (unsigned char)((data>>24) & 0xFF));
    }
 }
 
@@ -1082,149 +1098,149 @@ static INLINE void set_cregs(void)  //optimized by Thor
 ////////////////////////////// LD ////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int ldRrB(void)
+int TLCS_OP_IRAM ldRrB(void)
 {
     *cregsB[lastbyte&7] = *regB;
     return 4;
 }
-int ldRrW(void)
+int TLCS_OP_IRAM ldRrW(void)
 {
     *cregsW[lastbyte&7] = *regW;
     return 4;
 }
-int ldRrL(void)
+int TLCS_OP_IRAM ldRrL(void)
 {
     *cregsL[lastbyte&7] = *regL;
     return 4;
 }
-int ldrRB(void)
+int TLCS_OP_IRAM ldrRB(void)
 {
     *regB = *cregsB[lastbyte&7];
     return 4;
 }
-int ldrRW(void)
+int TLCS_OP_IRAM ldrRW(void)
 {
     *regW = *cregsW[lastbyte&7];
     return 4;
 }
-int ldrRL(void)
+int TLCS_OP_IRAM ldrRL(void)
 {
     *regL = *cregsL[lastbyte&7];
     return 4;
 }
-int ldr3B(void)
+int TLCS_OP_IRAM ldr3B(void)
 {
     *regB = lastbyte&7;
     return 4;
 }
-int ldr3W(void)
+int TLCS_OP_IRAM ldr3W(void)
 {
     *regW = lastbyte&7;
     return 4;
 }
-int ldr3L(void)
+int TLCS_OP_IRAM ldr3L(void)
 {
     *regL = lastbyte&7;
     return 4;
 }
-int ldRIB(void)
+int TLCS_OP_IRAM ldRIB(void)
 {
     *cregsB[opcode&7] = readbyte();
     return 2;
 }
-int ldRIW(void)
+int TLCS_OP_IRAM ldRIW(void)
 {
     *cregsW[opcode&7] = readword();
     return 3;
 }
-int ldRIL(void)
+int TLCS_OP_IRAM ldRIL(void)
 {
     *cregsL[opcode&7] = readlong();
     return 5;
 }
-int ldrIB(void)
+int TLCS_OP_IRAM ldrIB(void)
 {
     *regB = readbyte();
     return 4;
 }
-int ldrIW(void)
+int TLCS_OP_IRAM ldrIW(void)
 {
     *regW = readword();
     return 4;
 }
-int ldrIL(void)
+int TLCS_OP_IRAM ldrIL(void)
 {
     *regL = readlong();
     return 6;
 }
-int ldRM00(void)
+int TLCS_OP_IRAM ldRM00(void)
 {
     *cregsB[lastbyte&7] = memB;
     return 4;
 }
-int ldRM10(void)
+int TLCS_OP_IRAM ldRM10(void)
 {
     *cregsW[lastbyte&7] = memW;
     return 4;
 }
-int ldRM20(void)
+int TLCS_OP_IRAM ldRM20(void)
 {
     *cregsL[lastbyte&7] = memL;
     return 6;
 }
-int ldMR30B(void)
+int TLCS_OP_IRAM ldMR30B(void)
 {
     mem_writeB(mem,*cregsB[lastbyte&7]);
     return 4;
 }
-int ldMR30W(void)
+int TLCS_OP_IRAM ldMR30W(void)
 {
     mem_writeW(mem,*cregsW[lastbyte&7]);
     return 4;
 }
-int ldMR30L(void)
+int TLCS_OP_IRAM ldMR30L(void)
 {
     mem_writeL(mem,*cregsL[lastbyte&7]);
     return 6;
 }
-int ld8I(void)
+int TLCS_OP_IRAM ld8I(void)
 {
     unsigned int num8 = readbyte();
     tlcsMemWriteBaddrB(num8,readbyte());
     return 5;
 }
-int ldw8I(void)
+int TLCS_OP_IRAM ldw8I(void)
 {
     unsigned int num8 = readbyte();
     tlcsMemWriteWaddrB(num8,readword());
     return 6;
 }
-int ldMI30(void)
+int TLCS_OP_IRAM ldMI30(void)
 {
     mem_writeB(mem,readbyte());
     return 5;
 }
-int ldwMI30(void)
+int TLCS_OP_IRAM ldwMI30(void)
 {
     mem_writeW(mem,readword());
     return 6;
 }
-int ld16M00(void)
+int TLCS_OP_IRAM ld16M00(void)
 {
     mem_writeB(readword(),memB);
     return 8;
 }
-int ldw16M10(void)
+int TLCS_OP_IRAM ldw16M10(void)
 {
     mem_writeW(readword(),memW);
     return 8;
 }
-int ldM1630(void)
+int TLCS_OP_IRAM ldM1630(void)
 {
     mem_writeB(mem,mem_readB(readword()));
     return 8;
 }
-int ldwM1630(void)
+int TLCS_OP_IRAM ldwM1630(void)
 {
     mem_writeW(mem,mem_readW(readword()));
     return 8;
@@ -1238,51 +1254,51 @@ int ldwM1630(void)
 #define NG_PUSH_WORD(src,s) tlcsFastMemWriteW(gen_regsXSP-=2,src); return s;
 #define NG_PUSH_LONG(src,s) tlcsFastMemWriteL(gen_regsXSP-=4,src); return s;
 
-int pushsr(void)
+int TLCS_OP_IRAM pushsr(void)
 {
     NG_PUSH_WORD((unsigned short)gen_regsSR&0x0000ffff, 4);
 }
-int pushF(void)
+int TLCS_OP_IRAM pushF(void)
 {
     NG_PUSH_BYTE((unsigned char)gen_regsSR&0x000000ff, 3);
 }
-int pushA(void)
+int TLCS_OP_IRAM pushA(void)
 {
     NG_PUSH_BYTE(*cregsB[1], 3);
 }
-int pushRW(void)
+int TLCS_OP_IRAM pushRW(void)
 {
     NG_PUSH_WORD(*cregsW[opcode&7], 3);
 }
-int pushRL(void)
+int TLCS_OP_IRAM pushRL(void)
 {
     NG_PUSH_LONG(*cregsL[opcode&7], 5);
 }
-int pushrB(void)
+int TLCS_OP_IRAM pushrB(void)
 {
     NG_PUSH_BYTE(*regB, 5);
 }
-int pushrW(void)
+int TLCS_OP_IRAM pushrW(void)
 {
     NG_PUSH_WORD(*regW, 5);
 }
-int pushrL(void)
+int TLCS_OP_IRAM pushrL(void)
 {
     NG_PUSH_LONG(*regL, 7);
 }
-int pushI(void)
+int TLCS_OP_IRAM pushI(void)
 {
     NG_PUSH_BYTE(readbyte(), 4);
 }
-int pushwI(void)
+int TLCS_OP_IRAM pushwI(void)
 {
     NG_PUSH_WORD(readword(), 5);
 }
-int pushM00(void)
+int TLCS_OP_IRAM pushM00(void)
 {
     NG_PUSH_BYTE(memB, 7);
 }
-int pushwM10(void)
+int TLCS_OP_IRAM pushwM10(void)
 {
     NG_PUSH_WORD(memW, 7);
 }
@@ -1291,7 +1307,7 @@ int pushwM10(void)
 ////////////////////////////// POP ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int popsr(void) // POP SR   00000011
+int TLCS_OP_IRAM popsr(void) // POP SR   00000011
 {
     gen_regsSR = mem_readW(gen_regsXSP);
     gen_regsXSP+=2;
@@ -1299,56 +1315,56 @@ int popsr(void) // POP SR   00000011
     return 6;
 }
 
-int popF(void)  // POP F   00011001
+int TLCS_OP_IRAM popF(void)  // POP F   00011001
 {
     gen_regsSR = (gen_regsSR&0xff00)|mem_readB(gen_regsXSP);
     gen_regsXSP+=1;
     return 4;
 }
 
-int popA(void)
+int TLCS_OP_IRAM popA(void)
 {
     *cregsB[1] = mem_readB(gen_regsXSP);
     gen_regsXSP+=1;
     return 4;
 }
-int popRW(void)
+int TLCS_OP_IRAM popRW(void)
 {
     *cregsW[opcode&7] = mem_readW(gen_regsXSP);
     gen_regsXSP+=2;
     return 4;
 }
-int popRL(void)
+int TLCS_OP_IRAM popRL(void)
 {
     *cregsL[opcode&7] = mem_readL(gen_regsXSP);
     gen_regsXSP+=4;
     return 6;
 }
-int poprB(void)
+int TLCS_OP_IRAM poprB(void)
 {
     *regB = mem_readB(gen_regsXSP);
     gen_regsXSP+=1;
     return 6;
 }
-int poprW(void)
+int TLCS_OP_IRAM poprW(void)
 {
     *regW = mem_readW(gen_regsXSP);
     gen_regsXSP+=2;
     return 6;
 }
-int poprL(void)
+int TLCS_OP_IRAM poprL(void)
 {
     *regL = mem_readL(gen_regsXSP);
     gen_regsXSP+=4;
     return 8;
 }
-int popM30(void)
+int TLCS_OP_IRAM popM30(void)
 {
     mem_writeB(mem,mem_readB(gen_regsXSP));
     gen_regsXSP+=1;
     return 6;
 }
-int popwM30(void)
+int TLCS_OP_IRAM popwM30(void)
 {
     mem_writeW(mem,mem_readW(gen_regsXSP));
     gen_regsXSP+=2;
@@ -1359,12 +1375,12 @@ int popwM30(void)
 ////////////////////////////// LDA ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int ldaRMW30(void)
+int TLCS_OP_IRAM ldaRMW30(void)
 {
     *cregsW[lastbyte&7] = (unsigned short)(mem&0x0000ffff);
     return 4;
 }
-int ldaRML30(void)
+int TLCS_OP_IRAM ldaRML30(void)
 {
     *cregsL[lastbyte&7] = mem;
     return 4;
@@ -1374,7 +1390,7 @@ int ldaRML30(void)
 ////////////////////////////// LDAR //////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int ldar(void) // LDAR R,$+4+d16 11110011 00010011 xxxxxxxx xxxxxxxx 001s0RRR
+int TLCS_OP_IRAM ldar(void) // LDAR R,$+4+d16 11110011 00010011 xxxxxxxx xxxxxxxx 001s0RRR
 {
     unsigned short i = readword();
     unsigned char j;
@@ -1473,7 +1489,7 @@ int mirrr(void) // MIRR r  11011rrr 00010110
 ////////////////////////////// LDxx //////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int ldi(void)  // LDI (XDE+),(XHL+) 10000011 00010000
+int TLCS_OP_IRAM ldi(void)  // LDI (XDE+),(XHL+) 10000011 00010000
 // LDI (XIX+),(XIY+) 10000101 00010000
 {
     if (opcode&2)
@@ -1497,7 +1513,7 @@ int ldi(void)  // LDI (XDE+),(XHL+) 10000011 00010000
     return 10;
 }
 
-int ldiw(void)  // LDIW (XDE+),(XHL+) 10010011 00010000
+int TLCS_OP_IRAM ldiw(void)  // LDIW (XDE+),(XHL+) 10010011 00010000
 // LDIW (XIX+),(XIY+) 10010101 00010000
 {
     if (opcode&2)
@@ -1525,7 +1541,7 @@ int ldiw(void)  // LDIW (XDE+),(XHL+) 10010011 00010000
     return 10;
 }
 
-int ldir(void)  // LDIR (XDE+),(XHL+) 10000011 00010001
+int TLCS_OP_IRAM ldir(void)  // LDIR (XDE+),(XHL+) 10000011 00010001
 // LDIR (XIX+),(XIY+) 10000101 00010001
 {
     if (opcode&2)
@@ -1588,7 +1604,7 @@ int IRAM_ATTR ldirw(void) // LDIRW (XDE+),(XHL+) 10010011 00010001
     }
 }
 
-int ldd(void)  // LDD (XDE-),(XHL-) 10000011 00010010
+int TLCS_OP_IRAM ldd(void)  // LDD (XDE-),(XHL-) 10000011 00010010
 // LDD (XIX-),(XIY-) 10000101 00010010
 {
     if (opcode&2)
@@ -1610,7 +1626,7 @@ int ldd(void)  // LDD (XDE-),(XHL-) 10000011 00010010
     return 10;
 }
 
-int lddw(void)  // LDDW (XDE-),(XHL-) 10010011 00010010
+int TLCS_OP_IRAM lddw(void)  // LDDW (XDE-),(XHL-) 10010011 00010010
 // LDDW (XIX-),(XIY-) 10010101 00010010
 {
     if (opcode&2)
@@ -1634,7 +1650,7 @@ int lddw(void)  // LDDW (XDE-),(XHL-) 10010011 00010010
     return 10;
 }
 
-int lddr(void)  // LDDR (XDE-),(XHL-) 10000011 00010011
+int TLCS_OP_IRAM lddr(void)  // LDDR (XDE-),(XHL-) 10000011 00010011
 // LDDR (XIX-),(XIY-) 10000101 00010011
 {
     if (opcode&2)
@@ -1665,7 +1681,7 @@ int lddr(void)  // LDDR (XDE-),(XHL-) 10000011 00010011
     }
 }
 
-int lddrw(void) // LDDRW (XDE-),(XHL-) 10010011 00010011
+int TLCS_OP_IRAM lddrw(void) // LDDRW (XDE-),(XHL-) 10010011 00010011
 // LDDRW (XIX-),(XIY-) 10010101 00010011
 {
     if (opcode&2)
@@ -1706,7 +1722,7 @@ int lddrw(void) // LDDRW (XDE-),(XHL-) 10010011 00010011
 //   3 to bit 4 occurs as a result of src1-src2
 // just hoping this never happens :/
 
-int cpiB(void)  // CPI A,(R+)   10000RRR 00010100
+int TLCS_OP_IRAM cpiB(void)  // CPI A,(R+)   10000RRR 00010100
 {
     unsigned char i = (*cregsB[1]) - memB;
 
@@ -1720,7 +1736,7 @@ int cpiB(void)  // CPI A,(R+)   10000RRR 00010100
     return 8;
 }
 
-int cpiW(void)  // CPI WA,(R+)   10010RRR 00010100
+int TLCS_OP_IRAM cpiW(void)  // CPI WA,(R+)   10010RRR 00010100
 {
     unsigned short i = (*cregsW[0]) - memW;
 
@@ -1734,7 +1750,7 @@ int cpiW(void)  // CPI WA,(R+)   10010RRR 00010100
     return 8;
 }
 
-int cpirB(void) // CPIR A,(R+)   10000RRR 00010101
+int TLCS_OP_IRAM cpirB(void) // CPIR A,(R+)   10000RRR 00010101
 {
     unsigned char i = (*cregsB[1]) - memB;
 
@@ -1757,7 +1773,7 @@ int cpirB(void) // CPIR A,(R+)   10000RRR 00010101
     }
 }
 
-int cpirW(void) // CPIR WA,(R+)   10010RRR 00010101
+int TLCS_OP_IRAM cpirW(void) // CPIR WA,(R+)   10010RRR 00010101
 {
     unsigned short i = (*cregsW[0]) - memW;
 
@@ -1780,7 +1796,7 @@ int cpirW(void) // CPIR WA,(R+)   10010RRR 00010101
     }
 }
 
-int cpdB(void)  // CPD A,(R-)   10000RRR 00010110
+int TLCS_OP_IRAM cpdB(void)  // CPD A,(R-)   10000RRR 00010110
 {
     unsigned char i = (*cregsB[1]) - memB;
 
@@ -1794,7 +1810,7 @@ int cpdB(void)  // CPD A,(R-)   10000RRR 00010110
     return 8;
 }
 
-int cpdW(void)  // CPD WA,(R-)   10010RRR 00010110
+int TLCS_OP_IRAM cpdW(void)  // CPD WA,(R-)   10010RRR 00010110
 {
     unsigned short i = (*cregsW[0]) - memW;
 
@@ -1808,7 +1824,7 @@ int cpdW(void)  // CPD WA,(R-)   10010RRR 00010110
     return 8;
 }
 
-int cpdrB(void) // CPDR A,(R-)   10000RRR 00010111
+int TLCS_OP_IRAM cpdrB(void) // CPDR A,(R-)   10000RRR 00010111
 {
     unsigned char i = (*cregsB[1]) - memB;
 
@@ -1831,7 +1847,7 @@ int cpdrB(void) // CPDR A,(R-)   10000RRR 00010111
     }
 }
 
-int cpdrW(void) // CPDR WA,(R-)   10010RRR 00010111
+int TLCS_OP_IRAM cpdrW(void) // CPDR WA,(R-)   10010RRR 00010111
 {
     unsigned short i = (*cregsW[0]) - memW;
 
@@ -1903,72 +1919,72 @@ static INLINE unsigned int MyAddL(unsigned int i, unsigned int j)
     return i;
 }
 
-int addRrB(void)
+int TLCS_OP_IRAM addRrB(void)
 {
     *cregsB[lastbyte&7] = MyAddB(*cregsB[lastbyte&7],*regB);
     return 4;
 }
-int addRrW(void)
+int TLCS_OP_IRAM addRrW(void)
 {
     *cregsW[lastbyte&7] = MyAddW(*cregsW[lastbyte&7],*regW);
     return 4;
 }
-int addRrL(void)
+int TLCS_OP_IRAM addRrL(void)
 {
     *cregsL[lastbyte&7] = MyAddL(*cregsL[lastbyte&7],*regL);
     return 7;
 }
-int addrIB(void)
+int TLCS_OP_IRAM addrIB(void)
 {
     *regB = MyAddB(*regB,readbyte());
     return 4;
 }
-int addrIW(void)
+int TLCS_OP_IRAM addrIW(void)
 {
     *regW = MyAddW(*regW,readword());
     return 4;
 }
-int addrIL(void)
+int TLCS_OP_IRAM addrIL(void)
 {
     *regL = MyAddL(*regL,readlong());
     return 7;
 }
-int addRMB00(void)
+int TLCS_OP_IRAM addRMB00(void)
 {
     *cregsB[lastbyte&7] = MyAddB(*cregsB[lastbyte&7],memB);
     return 4;
 }
-int addRMW10(void)
+int TLCS_OP_IRAM addRMW10(void)
 {
     *cregsW[lastbyte&7] = MyAddW(*cregsW[lastbyte&7],memW);
     return 4;
 }
-int addRML20(void)
+int TLCS_OP_IRAM addRML20(void)
 {
     *cregsL[lastbyte&7] = MyAddL(*cregsL[lastbyte&7],memL);
     return 6;
 }
-int addMRB00(void)
+int TLCS_OP_IRAM addMRB00(void)
 {
     mem_writeB(mem,MyAddB(memB,*cregsB[lastbyte&7]));
     return 6;
 }
-int addMRW10(void)
+int TLCS_OP_IRAM addMRW10(void)
 {
     mem_writeW(mem,MyAddW(memW,*cregsW[lastbyte&7]));
     return 6;
 }
-int addMRL20(void)
+int TLCS_OP_IRAM addMRL20(void)
 {
     mem_writeL(mem,MyAddL(memL,*cregsL[lastbyte&7]));
     return 10;
 }
-int addMI00(void)
+int TLCS_OP_IRAM addMI00(void)
 {
     mem_writeB(mem,MyAddB(memB,readbyte()));
     return 7;
 }
-int addwMI10(void)
+int TLCS_OP_IRAM addwMI10(void)
 {
     mem_writeW(mem,MyAddW(memW,readword()));
     return 8;
@@ -2026,72 +2042,72 @@ static INLINE unsigned int MyAdcL(unsigned int i, unsigned int j)
     return i;
 }
 
-int adcRrB(void)
+int TLCS_OP_IRAM adcRrB(void)
 {
     *cregsB[lastbyte&7] = MyAdcB(*cregsB[lastbyte&7],*regB);
     return 4;
 }
-int adcRrW(void)
+int TLCS_OP_IRAM adcRrW(void)
 {
     *cregsW[lastbyte&7] = MyAdcW(*cregsW[lastbyte&7],*regW);
     return 4;
 }
-int adcRrL(void)
+int TLCS_OP_IRAM adcRrL(void)
 {
     *cregsL[lastbyte&7] = MyAdcL(*cregsL[lastbyte&7],*regL);
     return 7;
 }
-int adcrIB(void)
+int TLCS_OP_IRAM adcrIB(void)
 {
     *regB = MyAdcB(*regB,readbyte());
     return 4;
 }
-int adcrIW(void)
+int TLCS_OP_IRAM adcrIW(void)
 {
     *regW = MyAdcW(*regW,readword());
     return 4;
 }
-int adcrIL(void)
+int TLCS_OP_IRAM adcrIL(void)
 {
     *regL = MyAdcL(*regL,readlong());
     return 7;
 }
-int adcRMB00(void)
+int TLCS_OP_IRAM adcRMB00(void)
 {
     *cregsB[lastbyte&7] = MyAdcB(*cregsB[lastbyte&7],memB);
     return 4;
 }
-int adcRMW10(void)
+int TLCS_OP_IRAM adcRMW10(void)
 {
     *cregsW[lastbyte&7] = MyAdcW(*cregsW[lastbyte&7],memW);
     return 4;
 }
-int adcRML20(void)
+int TLCS_OP_IRAM adcRML20(void)
 {
     *cregsL[lastbyte&7] = MyAdcL(*cregsL[lastbyte&7],memL);
     return 6;
 }
-int adcMRB00(void)
+int TLCS_OP_IRAM adcMRB00(void)
 {
     mem_writeB(mem,MyAdcB(memB,*cregsB[lastbyte&7]));
     return 6;
 }
-int adcMRW10(void)
+int TLCS_OP_IRAM adcMRW10(void)
 {
     mem_writeW(mem,MyAdcW(memW,*cregsW[lastbyte&7]));
     return 6;
 }
-int adcMRL20(void)
+int TLCS_OP_IRAM adcMRL20(void)
 {
     mem_writeL(mem,MyAdcL(memL,*cregsL[lastbyte&7]));
     return 10;
 }
-int adcMI00(void)
+int TLCS_OP_IRAM adcMI00(void)
 {
     mem_writeB(mem,MyAdcB(memB,readbyte()));
     return 7;
 }
-int adcwMI10(void)
+int TLCS_OP_IRAM adcwMI10(void)
 {
     mem_writeW(mem,MyAdcW(memW,readword()));
     return 8;
@@ -2182,72 +2198,72 @@ static INLINE unsigned int MySubL(unsigned int i, unsigned int j)
 #endif
 }
 
-int subRrB(void)
+int TLCS_OP_IRAM subRrB(void)
 {
     *cregsB[lastbyte&7] = MySubB(*cregsB[lastbyte&7],*regB);
     return 4;
 }
-int subRrW(void)
+int TLCS_OP_IRAM subRrW(void)
 {
     *cregsW[lastbyte&7] = MySubW(*cregsW[lastbyte&7],*regW);
     return 4;
 }
-int subRrL(void)
+int TLCS_OP_IRAM subRrL(void)
 {
     *cregsL[lastbyte&7] = MySubL(*cregsL[lastbyte&7],*regL);
     return 7;
 }
-int subrIB(void)
+int TLCS_OP_IRAM subrIB(void)
 {
     *regB = MySubB(*regB,readbyte());
     return 4;
 }
-int subrIW(void)
+int TLCS_OP_IRAM subrIW(void)
 {
     *regW = MySubW(*regW,readword());
     return 4;
 }
-int subrIL(void)
+int TLCS_OP_IRAM subrIL(void)
 {
     *regL = MySubL(*regL,readlong());
     return 7;
 }
-int subRMB00(void)
+int TLCS_OP_IRAM subRMB00(void)
 {
     *cregsB[lastbyte&7] = MySubB(*cregsB[lastbyte&7],memB);
     return 4;
 }
-int subRMW10(void)
+int TLCS_OP_IRAM subRMW10(void)
 {
     *cregsW[lastbyte&7] = MySubW(*cregsW[lastbyte&7],memW);
     return 4;
 }
-int subRML20(void)
+int TLCS_OP_IRAM subRML20(void)
 {
     *cregsL[lastbyte&7] = MySubL(*cregsL[lastbyte&7],memL);
     return 6;
 }
-int subMRB00(void)
+int TLCS_OP_IRAM subMRB00(void)
 {
     mem_writeB(mem,MySubB(memB,*cregsB[lastbyte&7]));
     return 6;
 }
-int subMRW10(void)
+int TLCS_OP_IRAM subMRW10(void)
 {
     mem_writeW(mem,MySubW(memW,*cregsW[lastbyte&7]));
     return 6;
 }
-int subMRL20(void)
+int TLCS_OP_IRAM subMRL20(void)
 {
     mem_writeL(mem,MySubL(memL,*cregsL[lastbyte&7]));
     return 10;
 }
-int subMI00(void)
+int TLCS_OP_IRAM subMI00(void)
 {
     mem_writeB(mem,MySubB(memB,readbyte()));
     return 7;
 }
-int subwMI10(void)
+int TLCS_OP_IRAM subwMI10(void)
 {
     mem_writeW(mem,MySubW(memW,readword()));
     return 8;
@@ -2304,72 +2320,72 @@ static INLINE unsigned int MySbcL(unsigned int i, unsigned int j)
     return i;
 }
 
-int sbcRrB(void)
+int TLCS_OP_IRAM sbcRrB(void)
 {
     *cregsB[lastbyte&7] = MySbcB(*cregsB[lastbyte&7],*regB);
     return 4;
 }
-int sbcRrW(void)
+int TLCS_OP_IRAM sbcRrW(void)
 {
     *cregsW[lastbyte&7] = MySbcW(*cregsW[lastbyte&7],*regW);
     return 4;
 }
-int sbcRrL(void)
+int TLCS_OP_IRAM sbcRrL(void)
 {
     *cregsL[lastbyte&7] = MySbcL(*cregsL[lastbyte&7],*regL);
     return 7;
 }
-int sbcrIB(void)
+int TLCS_OP_IRAM sbcrIB(void)
 {
     *regB = MySbcB(*regB,readbyte());
     return 4;
 }
-int sbcrIW(void)
+int TLCS_OP_IRAM sbcrIW(void)
 {
     *regW = MySbcW(*regW,readword());
     return 4;
 }
-int sbcrIL(void)
+int TLCS_OP_IRAM sbcrIL(void)
 {
     *regL = MySbcL(*regL,readlong());
     return 7;
 }
-int sbcRMB00(void)
+int TLCS_OP_IRAM sbcRMB00(void)
 {
     *cregsB[lastbyte&7] = MySbcB(*cregsB[lastbyte&7],memB);
     return 4;
 }
-int sbcRMW10(void)
+int TLCS_OP_IRAM sbcRMW10(void)
 {
     *cregsW[lastbyte&7] = MySbcW(*cregsW[lastbyte&7],memW);
     return 4;
 }
-int sbcRML20(void)
+int TLCS_OP_IRAM sbcRML20(void)
 {
     *cregsL[lastbyte&7] = MySbcL(*cregsL[lastbyte&7],memL);
     return 6;
 }
-int sbcMRB00(void)
+int TLCS_OP_IRAM sbcMRB00(void)
 {
     mem_writeB(mem,MySbcB(memB,*cregsB[lastbyte&7]));
     return 6;
 }
-int sbcMRW10(void)
+int TLCS_OP_IRAM sbcMRW10(void)
 {
     mem_writeW(mem,MySbcW(memW,*cregsW[lastbyte&7]));
     return 6;
 }
-int sbcMRL20(void)
+int TLCS_OP_IRAM sbcMRL20(void)
 {
     mem_writeL(mem,MySbcL(memL,*cregsL[lastbyte&7]));
     return 10;
 }
-int sbcMI00(void)
+int TLCS_OP_IRAM sbcMI00(void)
 {
     mem_writeB(mem,MySbcB(memB,readbyte()));
     return 7;
 }
-int sbcwMI10(void)
+int TLCS_OP_IRAM sbcwMI10(void)
 {
     mem_writeW(mem,MySbcW(memW,readword()));
     return 8;
@@ -2379,57 +2395,57 @@ int sbcwMI10(void)
 ////////////////////////////// CP ////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int cpRrB(void)
+int TLCS_OP_IRAM cpRrB(void)
 {
     MySubB(*cregsB[lastbyte&7],*regB);
     return 4;
 }
-int cpRrW(void)
+int TLCS_OP_IRAM cpRrW(void)
 {
     MySubW(*cregsW[lastbyte&7],*regW);
     return 4;
 }
-int cpRrL(void)
+int TLCS_OP_IRAM cpRrL(void)
 {
     MySubL(*cregsL[lastbyte&7],*regL);
     return 7;
 }
-int cpr3B(void)
+int TLCS_OP_IRAM cpr3B(void)
 {
     MySubB(*regB,lastbyte&7);
     return 4;
 }
-int cpr3W(void)
+int TLCS_OP_IRAM cpr3W(void)
 {
     MySubW(*regW,lastbyte&7);
     return 4;
 }
-int cprIB(void)
+int TLCS_OP_IRAM cprIB(void)
 {
     MySubB(*regB,readbyte());
     return 4;
 }
-int cprIW(void)
+int TLCS_OP_IRAM cprIW(void)
 {
     MySubW(*regW,readword());
     return 4;
 }
-int cprIL(void)
+int TLCS_OP_IRAM cprIL(void)
 {
     MySubL(*regL,readlong());
     return 7;
 }
-int cpRMB00(void)
+int TLCS_OP_IRAM cpRMB00(void)
 {
     MySubB(*cregsB[lastbyte&7],memB);
     return 4;
 }
-int cpRMW10(void)
+int TLCS_OP_IRAM cpRMW10(void)
 {
     MySubW(*cregsW[lastbyte&7],memW);
     return 4;
 }
-int cpRML20(void)
+int TLCS_OP_IRAM cpRML20(void)
 {
     MySubL(*cregsL[lastbyte&7],memL);
     return 6;
@@ -2439,12 +2455,12 @@ int IRAM_ATTR cpMRB00(void)
     MySubB(memB,*cregsB[lastbyte&7]);
     return 6;
 }
-int cpMRW10(void)
+int TLCS_OP_IRAM cpMRW10(void)
 {
     MySubW(memW,*cregsW[lastbyte&7]);
     return 6;
 }
-int cpMRL20(void)
+int TLCS_OP_IRAM cpMRL20(void)
 {
     MySubL(memL,*cregsL[lastbyte&7]);
     return 6;
@@ -2454,7 +2470,7 @@ int IRAM_ATTR cpMI00(void)
     MySubB(memB,readbyte());
     return 6;
 }
-int cpwMI10(void)
+int TLCS_OP_IRAM cpwMI10(void)
 {
     MySubW(memW,readword());
     return 6;
@@ -2464,7 +2480,7 @@ int cpwMI10(void)
 ////////////////////////////// INC ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int inc3rB(void) // INC #3,r    11001rrr 01100xxx
+int TLCS_OP_IRAM inc3rB(void) // INC #3,r    11001rrr 01100xxx
 {
     unsigned int oldC = gen_regsSR & CF;
 
@@ -2473,19 +2489,19 @@ int inc3rB(void) // INC #3,r    11001rrr 01100xxx
     return 4;
 }
 
-int inc3rW(void) // INC #3,r    11011rrr 01100xxx
+int TLCS_OP_IRAM inc3rW(void) // INC #3,r    11011rrr 01100xxx
 {
     *regW+= ((lastbyte&7) ? (lastbyte&7) : 8);
     return 4;
 }
 
-int inc3rL(void) // INC #3,r    11101rrr 01100xxx
+int TLCS_OP_IRAM inc3rL(void) // INC #3,r    11101rrr 01100xxx
 {
     *regL+= ((lastbyte&7) ? (lastbyte&7) : 8);
     return 4;
 }
 
-int inc3M00(void) // INC #3,(mem)   10000mmm 01100xxx
+int TLCS_OP_IRAM inc3M00(void) // INC #3,(mem)   10000mmm 01100xxx
 {
     unsigned int oldC = gen_regsSR & CF;
 
@@ -2494,7 +2510,7 @@ int inc3M00(void) // INC #3,(mem)   10000mmm 01100xxx
     return 6;
 }
 
-int incw3M10(void) // INCW #3,(mem)  10010mmm 01100xxx
+int TLCS_OP_IRAM incw3M10(void) // INCW #3,(mem)  10010mmm 01100xxx
 {
     unsigned int oldC = gen_regsSR & CF;
 
@@ -2507,7 +2523,7 @@ int incw3M10(void) // INCW #3,(mem)  10010mmm 01100xxx
 ////////////////////////////// DEC ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int dec3rB(void) // DEC #3,r    11001rrr 01101xxx
+int TLCS_OP_IRAM dec3rB(void) // DEC #3,r    11001rrr 01101xxx
 {
     unsigned int oldC = gen_regsSR & CF;
 
@@ -2516,19 +2532,19 @@ int dec3rB(void) // DEC #3,r    11001rrr 01101xxx
     return 4;
 }
 
-int dec3rW(void) // DEC #3,r    11011rrr 01101xxx
+int TLCS_OP_IRAM dec3rW(void) // DEC #3,r    11011rrr 01101xxx
 {
     *regW-= ((lastbyte&7) ? (lastbyte&7) : 8);
     return 4;
 }
 
-int dec3rL(void) // DEC #3,r    11101rrr 01101xxx
+int TLCS_OP_IRAM dec3rL(void) // DEC #3,r    11101rrr 01101xxx
 {
     *regL-= ((lastbyte&7) ? (lastbyte&7) : 8);
     return 5;
 }
 
-int dec3M00(void) // DEC #3,(mem)   10000mmm 01101xxx
+int TLCS_OP_IRAM dec3M00(void) // DEC #3,(mem)   10000mmm 01101xxx
 {
     unsigned int oldC = gen_regsSR & CF;
 
@@ -2537,7 +2553,7 @@ int dec3M00(void) // DEC #3,(mem)   10000mmm 01101xxx
     return 6;
 }
 
-int decw3M10(void) // DECW #3,(mem)  10010mmm 01101xxx
+int TLCS_OP_IRAM decw3M10(void) // DECW #3,(mem)  10010mmm 01101xxx
 {
     unsigned int oldC = gen_regsSR & CF;
 
@@ -3178,72 +3194,72 @@ unsigned int MyAndL(unsigned int i, unsigned int j)
     return i;
 }
 
-int andRrB(void)
+int TLCS_OP_IRAM andRrB(void)
 {
     *cregsB[lastbyte&7] = MyAndB(*cregsB[lastbyte&7],*regB);
     return 4;
 }
-int andRrW(void)
+int TLCS_OP_IRAM andRrW(void)
 {
     *cregsW[lastbyte&7] = MyAndW(*cregsW[lastbyte&7],*regW);
     return 4;
 }
-int andRrL(void)
+int TLCS_OP_IRAM andRrL(void)
 {
     *cregsL[lastbyte&7] = MyAndL(*cregsL[lastbyte&7],*regL);
     return 7;
 }
-int andrIB(void)
+int TLCS_OP_IRAM andrIB(void)
 {
     *regB = MyAndB(*regB,readbyte());
     return 4;
 }
-int andrIW(void)
+int TLCS_OP_IRAM andrIW(void)
 {
     *regW = MyAndW(*regW,readword());
     return 4;
 }
-int andrIL(void)
+int TLCS_OP_IRAM andrIL(void)
 {
     *regL = MyAndL(*regL,readlong());
     return 7;
 }
-int andRMB00(void)
+int TLCS_OP_IRAM andRMB00(void)
 {
     *cregsB[lastbyte&7] = MyAndB(*cregsB[lastbyte&7],memB);
     return 4;
 }
-int andRMW10(void)
+int TLCS_OP_IRAM andRMW10(void)
 {
     *cregsW[lastbyte&7] = MyAndW(*cregsW[lastbyte&7],memW);
     return 4;
 }
-int andRML20(void)
+int TLCS_OP_IRAM andRML20(void)
 {
     *cregsL[lastbyte&7] = MyAndL(*cregsL[lastbyte&7],memL);
     return 6;
 }
-int andMRB00(void)
+int TLCS_OP_IRAM andMRB00(void)
 {
     mem_writeB(mem,MyAndB(memB,*cregsB[lastbyte&7]));
     return 6;
 }
-int andMRW10(void)
+int TLCS_OP_IRAM andMRW10(void)
 {
     mem_writeW(mem,MyAndW(memW,*cregsW[lastbyte&7]));
     return 6;
 }
-int andMRL20(void)
+int TLCS_OP_IRAM andMRL20(void)
 {
     mem_writeL(mem,MyAndL(memL,*cregsL[lastbyte&7]));
     return 10;
 }
-int andMI00(void)
+int TLCS_OP_IRAM andMI00(void)
 {
     mem_writeB(mem,MyAndB(memB,readbyte()));
     return 7;
 }
-int andwMI10(void)
+int TLCS_OP_IRAM andwMI10(void)
 {
     mem_writeW(mem,MyAndW(memW,readword()));
     return 8;
@@ -3292,72 +3308,72 @@ static INLINE unsigned int MyOrL(unsigned int i, unsigned int j)
     return i;
 }
 
-int orRrB(void)
+int TLCS_OP_IRAM orRrB(void)
 {
     *cregsB[lastbyte&7] = MyOrB(*cregsB[lastbyte&7],*regB);
     return 4;
 }
-int orRrW(void)
+int TLCS_OP_IRAM orRrW(void)
 {
     *cregsW[lastbyte&7] = MyOrW(*cregsW[lastbyte&7],*regW);
     return 4;
 }
-int orRrL(void)
+int TLCS_OP_IRAM orRrL(void)
 {
     *cregsL[lastbyte&7] = MyOrL(*cregsL[lastbyte&7],*regL);
     return 7;
 }
-int orrIB(void)
+int TLCS_OP_IRAM orrIB(void)
 {
     *regB = MyOrB(*regB,readbyte());
     return 4;
 }
-int orrIW(void)
+int TLCS_OP_IRAM orrIW(void)
 {
     *regW = MyOrW(*regW,readword());
     return 4;
 }
-int orrIL(void)
+int TLCS_OP_IRAM orrIL(void)
 {
     *regL = MyOrL(*regL,readlong());
     return 7;
 }
-int orRMB00(void)
+int TLCS_OP_IRAM orRMB00(void)
 {
     *cregsB[lastbyte&7] = MyOrB(*cregsB[lastbyte&7],memB);
     return 4;
 }
-int orRMW10(void)
+int TLCS_OP_IRAM orRMW10(void)
 {
     *cregsW[lastbyte&7] = MyOrW(*cregsW[lastbyte&7],memW);
     return 4;
 }
-int orRML20(void)
+int TLCS_OP_IRAM orRML20(void)
 {
     *cregsL[lastbyte&7] = MyOrL(*cregsL[lastbyte&7],memL);
     return 6;
 }
-int orMRB00(void)
+int TLCS_OP_IRAM orMRB00(void)
 {
     mem_writeB(mem,MyOrB(memB,*cregsB[lastbyte&7]));
     return 6;
 }
-int orMRW10(void)
+int TLCS_OP_IRAM orMRW10(void)
 {
     mem_writeW(mem,MyOrW(memW,*cregsW[lastbyte&7]));
     return 6;
 }
-int orMRL20(void)
+int TLCS_OP_IRAM orMRL20(void)
 {
     mem_writeL(mem,MyOrL(memL,*cregsL[lastbyte&7]));
     return 10;
 }
-int orMI00(void)
+int TLCS_OP_IRAM orMI00(void)
 {
     mem_writeB(mem,MyOrB(memB,readbyte()));
     return 7;
 }
-int orwMI10(void)
+int TLCS_OP_IRAM orwMI10(void)
 {
     mem_writeW(mem,MyOrW(memW,readword()));
     return 8;
@@ -3406,72 +3422,72 @@ static INLINE unsigned int MyXorL(unsigned int i, unsigned int j)
     return i;
 }
 
-int xorRrB(void)
+int TLCS_OP_IRAM xorRrB(void)
 {
     *cregsB[lastbyte&7] = MyXorB(*cregsB[lastbyte&7],*regB);
     return 4;
 }
-int xorRrW(void)
+int TLCS_OP_IRAM xorRrW(void)
 {
     *cregsW[lastbyte&7] = MyXorW(*cregsW[lastbyte&7],*regW);
     return 4;
 }
-int xorRrL(void)
+int TLCS_OP_IRAM xorRrL(void)
 {
     *cregsL[lastbyte&7] = MyXorL(*cregsL[lastbyte&7],*regL);
     return 7;
 }
-int xorrIB(void)
+int TLCS_OP_IRAM xorrIB(void)
 {
     *regB = MyXorB(*regB,readbyte());
     return 4;
 }
-int xorrIW(void)
+int TLCS_OP_IRAM xorrIW(void)
 {
     *regW = MyXorW(*regW,readword());
     return 4;
 }
-int xorrIL(void)
+int TLCS_OP_IRAM xorrIL(void)
 {
     *regL = MyXorL(*regL,readlong());
     return 7;
 }
-int xorRMB00(void)
+int TLCS_OP_IRAM xorRMB00(void)
 {
     *cregsB[lastbyte&7] = MyXorB(*cregsB[lastbyte&7],memB);
     return 4;
 }
-int xorRMW10(void)
+int TLCS_OP_IRAM xorRMW10(void)
 {
     *cregsW[lastbyte&7] = MyXorW(*cregsW[lastbyte&7],memW);
     return 4;
 }
-int xorRML20(void)
+int TLCS_OP_IRAM xorRML20(void)
 {
     *cregsL[lastbyte&7] = MyXorL(*cregsL[lastbyte&7],memL);
     return 6;
 }
-int xorMRB00(void)
+int TLCS_OP_IRAM xorMRB00(void)
 {
     mem_writeB(mem,MyXorB(memB,*cregsB[lastbyte&7]));
     return 6;
 }
-int xorMRW10(void)
+int TLCS_OP_IRAM xorMRW10(void)
 {
     mem_writeW(mem,MyXorW(memW,*cregsW[lastbyte&7]));
     return 6;
 }
-int xorMRL20(void)
+int TLCS_OP_IRAM xorMRL20(void)
 {
     mem_writeL(mem,MyXorL(memL,*cregsL[lastbyte&7]));
     return 10;
 }
-int xorMI00(void)
+int TLCS_OP_IRAM xorMI00(void)
 {
     mem_writeB(mem,MyXorB(memB,readbyte()));
     return 7;
 }
-int xorwMI10(void)
+int TLCS_OP_IRAM xorwMI10(void)
 {
     mem_writeW(mem,MyXorW(memW,readword()));
     return 8;
@@ -3481,13 +3497,13 @@ int xorwMI10(void)
 ////////////////////////////// CPL ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int cplrB(void)
+int TLCS_OP_IRAM cplrB(void)
 {
     *regB = ~*regB;
     gen_regsSR|= HF|NF;
     return 4;
 }
-int cplrW(void)
+int TLCS_OP_IRAM cplrW(void)
 {
     *regW = ~*regW;
     gen_regsSR|= HF|NF;
@@ -3507,32 +3523,32 @@ DRAM_ATTR const unsigned short power2[16] =
 #define LDCF(A,B) if (A & power2[B]) gen_regsSR|= CF; \
     else    gen_regsSR&= ~CF;
 
-int ldcf4rB(void)
+int TLCS_OP_IRAM ldcf4rB(void)
 {
     LDCF(*regB,readbyte());
     return 4;
 }
-int ldcf4rW(void)
+int TLCS_OP_IRAM ldcf4rW(void)
 {
     LDCF(*regW,readbyte());
     return 4;
 }
-int ldcfArB(void)
+int TLCS_OP_IRAM ldcfArB(void)
 {
     LDCF(*regB,*cregsB[1]);
     return 4;
 }
-int ldcfArW(void)
+int TLCS_OP_IRAM ldcfArW(void)
 {
     LDCF(*regW,*cregsB[1]);
     return 4;
 }
-int ldcf3M30(void)
+int TLCS_OP_IRAM ldcf3M30(void)
 {
     LDCF(mem_readB(mem),lastbyte&7);
     return 8;
 }
-int ldcfAM30(void)
+int TLCS_OP_IRAM ldcfAM30(void)
 {
     LDCF(mem_readB(mem),*cregsB[1]);
     return 8;
@@ -3603,32 +3619,32 @@ int stcfAM30(void) // STCF A,(mem)   10110mmm 00101100
 #define ANDCF(A,B) if ((A & power2[B]) && (gen_regsSR & CF)) gen_regsSR|= CF; \
     else          gen_regsSR&= ~CF;
 
-int andcf4rB(void)
+int TLCS_OP_IRAM andcf4rB(void)
 {
     ANDCF(*regB, readbyte());
     return 4;
 }
-int andcf4rW(void)
+int TLCS_OP_IRAM andcf4rW(void)
 {
     ANDCF(*regW, readbyte());
     return 4;
 }
-int andcfArB(void)
+int TLCS_OP_IRAM andcfArB(void)
 {
     ANDCF(*regB, *cregsB[1]);
     return 4;
 }
-int andcfArW(void)
+int TLCS_OP_IRAM andcfArW(void)
 {
     ANDCF(*regW, *cregsB[1]);
     return 4;
 }
-int andcf3M30(void)
+int TLCS_OP_IRAM andcf3M30(void)
 {
     ANDCF(mem_readB(mem), lastbyte&7);
     return 8;
 }
-int andcfAM30(void)
+int TLCS_OP_IRAM andcfAM30(void)
 {
     ANDCF(mem_readB(mem), *cregsB[1]);
     return 8;
@@ -3640,32 +3656,32 @@ int andcfAM30(void)
 
 #define ORCF(A,B) gen_regsSR|= ((A >> B) & CF);
 
-int orcf4rB(void)
+int TLCS_OP_IRAM orcf4rB(void)
 {
     ORCF(*regB, readbyte());
     return 4;
 }
-int orcf4rW(void)
+int TLCS_OP_IRAM orcf4rW(void)
 {
     ORCF(*regW, readbyte());
     return 4;
 }
-int orcfArB(void)
+int TLCS_OP_IRAM orcfArB(void)
 {
     ORCF(*regB, *cregsB[1]);
     return 4;
 }
-int orcfArW(void)
+int TLCS_OP_IRAM orcfArW(void)
 {
     ORCF(*regW, *cregsB[1]);
     return 4;
 }
-int orcf3M30(void)
+int TLCS_OP_IRAM orcf3M30(void)
 {
     ORCF(mem_readB(mem), (lastbyte&7));
     return 8;
 }
-int orcfAM30(void)
+int TLCS_OP_IRAM orcfAM30(void)
 {
     ORCF(mem_readB(mem), *cregsB[1]);
     return 8;
@@ -3677,32 +3693,32 @@ int orcfAM30(void)
 
 #define XORCF(A,B) gen_regsSR^= ((A >> B) & CF);
 
-int xorcf4rB(void)
+int TLCS_OP_IRAM xorcf4rB(void)
 {
     XORCF(*regB, readbyte());
     return 4;
 }
-int xorcf4rW(void)
+int TLCS_OP_IRAM xorcf4rW(void)
 {
     XORCF(*regW, readbyte());
     return 4;
 }
-int xorcfArB(void)
+int TLCS_OP_IRAM xorcfArB(void)
 {
     XORCF(*regB, *cregsB[1]);
     return 4;
 }
-int xorcfArW(void)
+int TLCS_OP_IRAM xorcfArW(void)
 {
     XORCF(*regW, *cregsB[1]);
     return 4;
 }
-int xorcf3M30(void)
+int TLCS_OP_IRAM xorcf3M30(void)
 {
     XORCF(mem_readB(mem), (lastbyte&7));
     return 8;
 }
-int xorcfAM30(void)
+int TLCS_OP_IRAM xorcfAM30(void)
 {
     XORCF(mem_readB(mem), *cregsB[1]);
     return 8;
@@ -3739,17 +3755,17 @@ int zcf(void)
 
 #define BIT(A,B) gen_regsSR = (gen_regsSR & ~(ZF|NF)) | ((A & power2[B]) ? HF : HF|ZF);
 
-int bit4rB(void)
+int TLCS_OP_IRAM bit4rB(void)
 {
     BIT(*regB, readbyte());
     return 4;
 }
-int bit4rW(void)
+int TLCS_OP_IRAM bit4rW(void)
 {
     BIT(*regW, readbyte());
     return 4;
 }
-int bit3M30(void)
+int TLCS_OP_IRAM bit3M30(void)
 {
     BIT(mem_readB(mem), lastbyte&7);
     return 8;
@@ -3759,17 +3775,17 @@ int bit3M30(void)
 ////////////////////////////// RES ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int res4rB(void)
+int TLCS_OP_IRAM res4rB(void)
 {
     *regB&= ~power2[readbyte()];
     return 4;
 }
-int res4rW(void)
+int TLCS_OP_IRAM res4rW(void)
 {
     *regW&= ~power2[readbyte()];
     return 4;
 }
-int res3M30(void)
+int TLCS_OP_IRAM res3M30(void)
 {
     mem_writeB(mem,mem_readB(mem) & ~power2[lastbyte&7]);
     return 8;
@@ -3779,12 +3795,12 @@ int res3M30(void)
 ////////////////////////////// SET ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int set4rB(void)
+int TLCS_OP_IRAM set4rB(void)
 {
     *regB|= power2[readbyte()];
     return 4;
 }
-int set4rW(void)
+int TLCS_OP_IRAM set4rW(void)
 {
     *regW|= power2[readbyte()];
     return 4;
@@ -3801,17 +3817,17 @@ int IRAM_ATTR set3M30(void)
 ////////////////////////////// CHG ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int chg4rB(void)
+int TLCS_OP_IRAM chg4rB(void)
 {
     *regB^= power2[readbyte()];
     return 4;
 }
-int chg4rW(void)
+int TLCS_OP_IRAM chg4rW(void)
 {
     *regW^= power2[readbyte()];
     return 4;
 }
-int chg3M30(void)
+int TLCS_OP_IRAM chg3M30(void)
 {
     mem_writeB(mem,mem_readB(mem) ^ power2[lastbyte&7]);
     return 8;
@@ -3969,14 +3985,14 @@ int unlk(void) // UNLK r     11101rrr 00001101
     return 8;
 }
 
-int ldf(void) // LDF #3     00010111 00000xxx
+int TLCS_OP_IRAM ldf(void) // LDF #3     00010111 00000xxx
 {
     gen_regsSR = (gen_regsSR & 0xf8ff) | ((readbyte() & 7) << 8);
     set_cregs();
     return 2;
 }
 
-int incf(void) // INCF      00001100
+int TLCS_OP_IRAM incf(void) // INCF      00001100
 {
     unsigned int i = gen_regsSR & 0x0700;
 
@@ -3988,7 +4004,7 @@ int incf(void) // INCF      00001100
     return 2;
 }
 
-int decf(void) // DECF      00001101
+int TLCS_OP_IRAM decf(void) // DECF      00001101
 {
     unsigned int i = gen_regsSR & 0x0700;
 
@@ -4166,37 +4182,37 @@ int sccWF(void)
 ////////////////////////////// LDC/X /////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int ldccrB(void)
+int TLCS_OP_IRAM ldccrB(void)
 {
     ldcRegs[readbyte()] = *regB;
     return 8;
 }
-int ldccrW(void)
+int TLCS_OP_IRAM ldccrW(void)
 {
     *((unsigned short *)&ldcRegs[readbyte()]) = *regW;
     return 8;
 }
-int ldccrL(void)
+int TLCS_OP_IRAM ldccrL(void)
 {
     *((unsigned int *)&ldcRegs[readbyte()]) = *regL;
     return 8;
 }
-int ldcrcB(void)
+int TLCS_OP_IRAM ldcrcB(void)
 {
     *regB = ldcRegs[readbyte()];
     return 8;
 }
-int ldcrcW(void)
+int TLCS_OP_IRAM ldcrcW(void)
 {
     *regW = *((unsigned short *)&ldcRegs[readbyte()]);
     return 8;
 }
-int ldcrcL(void)
+int TLCS_OP_IRAM ldcrcL(void)
 {
     *regL = *((unsigned int *)&ldcRegs[readbyte()]);
     return 8;
 }
-int ldx(void)  // LDX (#8),#   11110111 00000000 xxxxxxxx 00000000 xxxxxxxx 00000000
+int TLCS_OP_IRAM ldx(void)  // LDX (#8),#   11110111 00000000 xxxxxxxx 00000000 xxxxxxxx 00000000
 {
     unsigned char num8, data;
     readbyte();
@@ -5111,21 +5127,21 @@ int rrd00(void) // RRD A,(mem)   10000mmm 00000111
 ////////////////////////////// JP/JR /////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int jp16(void)  // JP #16    00011010 xxxxxxxx xxxxxxxx
+int TLCS_OP_IRAM jp16(void)  // JP #16    00011010 xxxxxxxx xxxxxxxx
 {
     gen_regsPC = readword();
     my_pc = get_address(gen_regsPC);
     return 7;
 }
 
-int jp24(void)  // JP #24    00011011 xxxxxxxx xxxxxxxx xxxxxxxx
+int TLCS_OP_IRAM jp24(void)  // JP #24    00011011 xxxxxxxx xxxxxxxx xxxxxxxx
 {
     gen_regsPC = read24();
     my_pc = get_address(gen_regsPC);
     return 7;
 }
 
-int jrcc0(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrcc0(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     /*
     //cond0 always false
@@ -5139,7 +5155,7 @@ int jrcc0(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrcc1(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrcc1(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if (cond1())
     {
@@ -5151,7 +5167,7 @@ int jrcc1(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrcc2(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrcc2(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if (cond2())
     {
@@ -5163,7 +5179,7 @@ int jrcc2(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrcc3(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrcc3(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if (cond3())
     {
@@ -5175,7 +5191,7 @@ int jrcc3(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrcc4(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrcc4(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if (cond4())
     {
@@ -5187,7 +5203,7 @@ int jrcc4(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrcc5(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrcc5(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if (cond5())
     {
@@ -5222,7 +5238,7 @@ int IRAM_ATTR jrcc7(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrcc8(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrcc8(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     //if (cond8())//cond8 is always TRUE
     //{
@@ -5234,7 +5250,7 @@ int jrcc8(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     //return 4;
 }
 
-int jrcc9(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrcc9(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if(notCond9())
     {
@@ -5246,7 +5262,7 @@ int jrcc9(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrccA(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrccA(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if(notCondA())
     {
@@ -5258,7 +5274,7 @@ int jrccA(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrccB(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrccB(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if(notCondB())
     {
@@ -5270,7 +5286,7 @@ int jrccB(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrccC(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrccC(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if(notCondC())
     {
@@ -5282,7 +5298,7 @@ int jrccC(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrccD(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrccD(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if(notCondD())
     {
@@ -5294,7 +5310,7 @@ int jrccD(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrccE(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrccE(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if (notCondE())
     {
@@ -5306,7 +5322,7 @@ int jrccE(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrccF(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrccF(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
     if(notCondF())
     {
@@ -5318,7 +5334,7 @@ int jrccF(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrlcc0(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlcc0(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     /*
     //cond0 always false
@@ -5332,7 +5348,7 @@ int jrlcc0(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrlcc1(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlcc1(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (cond1())
     {
@@ -5344,7 +5360,7 @@ int jrlcc1(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrlcc2(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlcc2(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (cond2())
     {
@@ -5356,7 +5372,7 @@ int jrlcc2(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrlcc3(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlcc3(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (cond3())
     {
@@ -5368,7 +5384,7 @@ int jrlcc3(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrlcc4(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlcc4(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (cond4())
     {
@@ -5380,7 +5396,7 @@ int jrlcc4(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrlcc5(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlcc5(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (cond5())
     {
@@ -5392,7 +5408,7 @@ int jrlcc5(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrlcc6(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlcc6(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (cond6())
     {
@@ -5404,7 +5420,7 @@ int jrlcc6(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrlcc7(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlcc7(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (cond7())
     {
@@ -5416,7 +5432,7 @@ int jrlcc7(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrlcc8(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlcc8(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     //if (cond8())  //cond8 is always TRUE
     //{
@@ -5428,7 +5444,7 @@ int jrlcc8(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     //return 4;
 }
 
-int jrlcc9(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlcc9(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (notCond9())
     {
@@ -5440,7 +5456,7 @@ int jrlcc9(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrlccA(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlccA(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (notCondA())
     {
@@ -5452,7 +5468,7 @@ int jrlccA(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrlccB(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlccB(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (notCondB())
     {
@@ -5464,7 +5480,7 @@ int jrlccB(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrlccC(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlccC(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (notCondC())
     {
@@ -5476,7 +5492,7 @@ int jrlccC(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrlccD(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlccD(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (notCondD())
     {
@@ -5488,7 +5504,7 @@ int jrlccD(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrlccE(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlccE(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     //Thor
     if (notCondE())
@@ -5500,7 +5516,7 @@ int jrlccE(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrlccF(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+int TLCS_OP_IRAM jrlccF(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
     if (notCondF())
     {
@@ -5512,7 +5528,7 @@ int jrlccF(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 8;
 }
 
-int jpccM300(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM300(void) // JP cc,mem
 {
     /*
     //cond0 always false
@@ -5527,7 +5543,7 @@ int jpccM300(void) // JP cc,mem
         return 4;
 }
 
-int jpccM301(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM301(void) // JP cc,mem
 {
     if (cond1())
     {
@@ -5539,7 +5555,7 @@ int jpccM301(void) // JP cc,mem
         return 4;
 }
 
-int jpccM302(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM302(void) // JP cc,mem
 {
     if (cond2())
     {
@@ -5551,7 +5567,7 @@ int jpccM302(void) // JP cc,mem
         return 4;
 }
 
-int jpccM303(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM303(void) // JP cc,mem
 {
     if (cond3())
     {
@@ -5563,7 +5579,7 @@ int jpccM303(void) // JP cc,mem
         return 4;
 }
 
-int jpccM304(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM304(void) // JP cc,mem
 {
     if (cond4())
     {
@@ -5575,7 +5591,7 @@ int jpccM304(void) // JP cc,mem
         return 4;
 }
 
-int jpccM305(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM305(void) // JP cc,mem
 {
     if (cond5())
     {
@@ -5587,7 +5603,7 @@ int jpccM305(void) // JP cc,mem
         return 4;
 }
 
-int jpccM306(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM306(void) // JP cc,mem
 {
     if (gen_regsSR & ZF)//cond6())
     {
@@ -5599,7 +5615,7 @@ int jpccM306(void) // JP cc,mem
         return 4;
 }
 
-int jpccM307(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM307(void) // JP cc,mem
 {
     if (gen_regsSR & CF)//cond7())
     {
@@ -5611,7 +5627,7 @@ int jpccM307(void) // JP cc,mem
         return 4;
 }
 
-int jpccM308(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM308(void) // JP cc,mem
 {
     //if (cond8()) //always TRUE
     //{
@@ -5623,7 +5639,7 @@ int jpccM308(void) // JP cc,mem
     //    return 4;
 }
 
-int jpccM309(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM309(void) // JP cc,mem
 {
     if (notCond9())
     {
@@ -5635,7 +5651,7 @@ int jpccM309(void) // JP cc,mem
     return 8;
 }
 
-int jpccM30A(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM30A(void) // JP cc,mem
 {
     if (notCondA())
     {
@@ -5647,7 +5663,7 @@ int jpccM30A(void) // JP cc,mem
     return 8;
 }
 
-int jpccM30B(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM30B(void) // JP cc,mem
 {
     if (notCondB())
     {
@@ -5659,7 +5675,7 @@ int jpccM30B(void) // JP cc,mem
     return 8;
 }
 
-int jpccM30C(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM30C(void) // JP cc,mem
 {
     if (notCondC())
     {
@@ -5671,7 +5687,7 @@ int jpccM30C(void) // JP cc,mem
     return 8;
 }
 
-int jpccM30D(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM30D(void) // JP cc,mem
 {
     if (notCondD())
     {
@@ -5683,7 +5699,7 @@ int jpccM30D(void) // JP cc,mem
     return 8;
 }
 
-int jpccM30E(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM30E(void) // JP cc,mem
 {
     if (notCondE())
     {
@@ -5695,7 +5711,7 @@ int jpccM30E(void) // JP cc,mem
     return 8;
 }
 
-int jpccM30F(void) // JP cc,mem
+int TLCS_OP_IRAM jpccM30F(void) // JP cc,mem
 {
     if (notCondF())
     {
@@ -5713,7 +5729,7 @@ int jpccM30F(void) // JP cc,mem
 ////////////////////////////// CALL //////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int call16(void) // CALL #16    00011100 xxxxxxxx xxxxxxxx
+int TLCS_OP_IRAM call16(void) // CALL #16    00011100 xxxxxxxx xxxxxxxx
 {
     unsigned int address = readword();
 
@@ -5722,7 +5738,7 @@ int call16(void) // CALL #16    00011100 xxxxxxxx xxxxxxxx
     return 12;
 }
 
-int call24(void) // CALL #24    00011101 xxxxxxxx xxxxxxxx xxxxxxxx
+int TLCS_OP_IRAM call24(void) // CALL #24    00011101 xxxxxxxx xxxxxxxx xxxxxxxx
 {
     unsigned int address = read24();
 
@@ -5731,7 +5747,7 @@ int call24(void) // CALL #24    00011101 xxxxxxxx xxxxxxxx xxxxxxxx
     return 12;
 }
 
-int calr(void)  // CALR $+3+d16   00011110 xxxxxxxx xxxxxxxx
+int TLCS_OP_IRAM calr(void)  // CALR $+3+d16   00011110 xxxxxxxx xxxxxxxx
 {
     signed short d16 = readword();
 
@@ -5741,7 +5757,7 @@ int calr(void)  // CALR $+3+d16   00011110 xxxxxxxx xxxxxxxx
     return 12;
 }
 
-int callccM300(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM300(void) // CALL cc,mem  10110mmm 1110cccc
 {
     /*
     //cond0 always false
@@ -5756,7 +5772,7 @@ int callccM300(void) // CALL cc,mem  10110mmm 1110cccc
         return 6;
 }
 
-int callccM301(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM301(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (cond1())
     {
@@ -5768,7 +5784,7 @@ int callccM301(void) // CALL cc,mem  10110mmm 1110cccc
         return 6;
 }
 
-int callccM302(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM302(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (cond2())
     {
@@ -5780,7 +5796,7 @@ int callccM302(void) // CALL cc,mem  10110mmm 1110cccc
         return 6;
 }
 
-int callccM303(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM303(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (cond3())
     {
@@ -5792,7 +5808,7 @@ int callccM303(void) // CALL cc,mem  10110mmm 1110cccc
         return 6;
 }
 
-int callccM304(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM304(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (cond4())
     {
@@ -5804,7 +5820,7 @@ int callccM304(void) // CALL cc,mem  10110mmm 1110cccc
         return 6;
 }
 
-int callccM305(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM305(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (cond5())
     {
@@ -5816,7 +5832,7 @@ int callccM305(void) // CALL cc,mem  10110mmm 1110cccc
         return 6;
 }
 
-int callccM306(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM306(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (gen_regsSR & ZF)//cond6())
     {
@@ -5828,7 +5844,7 @@ int callccM306(void) // CALL cc,mem  10110mmm 1110cccc
         return 6;
 }
 
-int callccM307(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM307(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (gen_regsSR & CF)//cond7())
     {
@@ -5840,7 +5856,7 @@ int callccM307(void) // CALL cc,mem  10110mmm 1110cccc
         return 6;
 }
 
-int callccM308(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM308(void) // CALL cc,mem  10110mmm 1110cccc
 {
     //if (cond8())//always TRUE
     //{
@@ -5852,7 +5868,7 @@ int callccM308(void) // CALL cc,mem  10110mmm 1110cccc
     //    return 6;
 }
 
-int callccM309(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM309(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (notCond9())
         return 6;
@@ -5862,7 +5878,7 @@ int callccM309(void) // CALL cc,mem  10110mmm 1110cccc
     return 12;
 }
 
-int callccM30A(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM30A(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (notCondA())
         return 6;
@@ -5872,7 +5888,7 @@ int callccM30A(void) // CALL cc,mem  10110mmm 1110cccc
     return 12;
 }
 
-int callccM30B(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM30B(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (notCondB())
         return 6;
@@ -5882,7 +5898,7 @@ int callccM30B(void) // CALL cc,mem  10110mmm 1110cccc
     return 12;
 }
 
-int callccM30C(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM30C(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (notCondC())
         return 6;
@@ -5892,7 +5908,7 @@ int callccM30C(void) // CALL cc,mem  10110mmm 1110cccc
     return 12;
 }
 
-int callccM30D(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM30D(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (notCondD())
         return 6;
@@ -5902,7 +5918,7 @@ int callccM30D(void) // CALL cc,mem  10110mmm 1110cccc
     return 12;
 }
 
-int callccM30E(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM30E(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (notCondE())
         return 6;
@@ -5912,7 +5928,7 @@ int callccM30E(void) // CALL cc,mem  10110mmm 1110cccc
     return 12;
 }
 
-int callccM30F(void) // CALL cc,mem  10110mmm 1110cccc
+int TLCS_OP_IRAM callccM30F(void) // CALL cc,mem  10110mmm 1110cccc
 {
     if (notCondF())
         return 6;
@@ -5926,7 +5942,7 @@ int callccM30F(void) // CALL cc,mem  10110mmm 1110cccc
 ////////////////////////////// DJNZ //////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int djnzB(void) // DJNZ r,$+3+d8  11001rrr 00011100 xxxxxxxx
+int TLCS_OP_IRAM djnzB(void) // DJNZ r,$+3+d8  11001rrr 00011100 xxxxxxxx
 {
     if (--*regB)
     {
@@ -5943,7 +5959,7 @@ int djnzB(void) // DJNZ r,$+3+d8  11001rrr 00011100 xxxxxxxx
     }
 }
 
-int djnzW(void) // DJNZ r,$+3+d8  11011rrr 00011100 xxxxxxxx
+int TLCS_OP_IRAM djnzW(void) // DJNZ r,$+3+d8  11011rrr 00011100 xxxxxxxx
 {
     if (--*regW)
     {
@@ -5964,7 +5980,7 @@ int djnzW(void) // DJNZ r,$+3+d8  11011rrr 00011100 xxxxxxxx
 ////////////////////////////// RET ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int ret(void)  // RET     00001110
+int TLCS_OP_IRAM ret(void)  // RET     00001110
 {
     gen_regsPC = mem_readL(gen_regsXSP);
     my_pc = get_address(gen_regsPC);
@@ -5972,7 +5988,7 @@ int ret(void)  // RET     00001110
     return 9;
 }
 
-int retcc0(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retcc0(void) // RET cc    10110000 1111cccc
 {
     /*
     //cond0 always false
@@ -5988,7 +6004,7 @@ int retcc0(void) // RET cc    10110000 1111cccc
         return 6;
 }
 
-int retcc1(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retcc1(void) // RET cc    10110000 1111cccc
 {
     if (cond1())
     {
@@ -6001,7 +6017,7 @@ int retcc1(void) // RET cc    10110000 1111cccc
         return 6;
 }
 
-int retcc2(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retcc2(void) // RET cc    10110000 1111cccc
 {
     if (cond2())
     {
@@ -6014,7 +6030,7 @@ int retcc2(void) // RET cc    10110000 1111cccc
         return 6;
 }
 
-int retcc3(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retcc3(void) // RET cc    10110000 1111cccc
 {
     if (cond3())
     {
@@ -6027,7 +6043,7 @@ int retcc3(void) // RET cc    10110000 1111cccc
         return 6;
 }
 
-int retcc4(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retcc4(void) // RET cc    10110000 1111cccc
 {
     if (cond4())
     {
@@ -6040,7 +6056,7 @@ int retcc4(void) // RET cc    10110000 1111cccc
         return 6;
 }
 
-int retcc5(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retcc5(void) // RET cc    10110000 1111cccc
 {
     if (cond5())
     {
@@ -6053,7 +6069,7 @@ int retcc5(void) // RET cc    10110000 1111cccc
         return 6;
 }
 
-int retcc6(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retcc6(void) // RET cc    10110000 1111cccc
 {
     if (gen_regsSR & ZF)//cond6())
     {
@@ -6066,7 +6082,7 @@ int retcc6(void) // RET cc    10110000 1111cccc
         return 6;
 }
 
-int retcc7(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retcc7(void) // RET cc    10110000 1111cccc
 {
     if (gen_regsSR & CF)//cond7())
     {
@@ -6078,7 +6094,7 @@ int retcc7(void) // RET cc    10110000 1111cccc
     return 6;
 }
 
-int retcc8(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retcc8(void) // RET cc    10110000 1111cccc
 {
     //if (cond8())//always TRUE
     //{
@@ -6091,7 +6107,7 @@ int retcc8(void) // RET cc    10110000 1111cccc
     //    return 6;
 }
 
-int retcc9(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retcc9(void) // RET cc    10110000 1111cccc
 {
     if (cond9())
     {
@@ -6103,7 +6119,7 @@ int retcc9(void) // RET cc    10110000 1111cccc
     return 6;
 }
 
-int retccA(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retccA(void) // RET cc    10110000 1111cccc
 {
     if (condA())
     {
@@ -6115,7 +6131,7 @@ int retccA(void) // RET cc    10110000 1111cccc
     return 6;
 }
 
-int retccB(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retccB(void) // RET cc    10110000 1111cccc
 {
     if (condB())
     {
@@ -6127,7 +6143,7 @@ int retccB(void) // RET cc    10110000 1111cccc
     return 6;
 }
 
-int retccC(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retccC(void) // RET cc    10110000 1111cccc
 {
     if (condC())
     {
@@ -6140,7 +6156,7 @@ int retccC(void) // RET cc    10110000 1111cccc
         return 6;
 }
 
-int retccD(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retccD(void) // RET cc    10110000 1111cccc
 {
     if (condD())
     {
@@ -6153,7 +6169,7 @@ int retccD(void) // RET cc    10110000 1111cccc
         return 6;
 }
 
-int retccE(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retccE(void) // RET cc    10110000 1111cccc
 {
     if (notCondE())
         return 6;
@@ -6163,7 +6179,7 @@ int retccE(void) // RET cc    10110000 1111cccc
     return 12;
 }
 
-int retccF(void) // RET cc    10110000 1111cccc
+int TLCS_OP_IRAM retccF(void) // RET cc    10110000 1111cccc
 {
     if (condF())
     {
@@ -6175,7 +6191,7 @@ int retccF(void) // RET cc    10110000 1111cccc
     return 6;
 }
 
-int retd(void)  // RETD d16    00001111 xxxxxxxx xxxxxxxx
+int TLCS_OP_IRAM retd(void)  // RETD d16    00001111 xxxxxxxx xxxxxxxx
 {
     signed short d16 = readword();
 
@@ -6185,7 +6201,7 @@ int retd(void)  // RETD d16    00001111 xxxxxxxx xxxxxxxx
     return 9;
 }
 
-int reti(void)  // RETI     00000111
+int TLCS_OP_IRAM reti(void)  // RETI     00000111
 {
 #ifdef TARGET_GP2X
     register byte *gA asm("r4");

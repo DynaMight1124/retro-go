@@ -35,6 +35,7 @@ extern unsigned char *ngpSaveBuf;
 extern unsigned char ngpSaveBufDirty;
 extern unsigned char ngpSaveBufActive;
 extern unsigned char ngpSaveBufChip;
+extern unsigned int ngpSaveWinStart;
 
 int ngpSaveDecodeCpuAddr(unsigned int cpuAddr, unsigned char *chip, unsigned int *localAddr);
 int ngpSaveIsLocalAddrInWindow(unsigned int localAddr);
@@ -50,6 +51,8 @@ void vectFlashChipErase(unsigned char chip);
 void setFlashSize(unsigned int romSize);
 unsigned char flashReadInfo(unsigned int addr);
 void flashShutdown(void);
+void flashApplySaveData(const void *data, size_t size);
+void *flashBuildSaveData(size_t *outSize);
 
 extern unsigned char needToWriteFile;
 
