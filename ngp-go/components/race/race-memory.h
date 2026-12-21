@@ -48,14 +48,15 @@ extern "C" {
 
 extern unsigned char* mainram;      // ex 64K statique
 extern unsigned char* cpurom;       // ex 0x10000 statique
-extern const unsigned char* mainrom;
+extern unsigned char* mainrom;
+extern size_t mainrom_size;
 extern unsigned char* cpuram; 
 extern unsigned char  ldcRegs[64]; 
 
 bool ngp_mem_alloc_init(size_t mainram_sz, size_t cpurom_sz);
 void ngp_mem_free(void);
 void ngp_mem_init(void);
-bool ngp_mem_set_rom(const void *rom_base, size_t rom_len);
+bool ngp_mem_set_rom(void *rom_base, size_t rom_len);
 
 /* Z80 memory functions */
 
@@ -77,44 +78,45 @@ unsigned char DrZ80ngpPortReadB(unsigned short port);
 
 extern unsigned char realBIOSloaded;
 
-static inline const unsigned char* get_address(unsigned int addr)
+static TLCS_MEMORY_HOT_ATTR INLINE unsigned char* get_address(unsigned int addr)
 {
    addr&= 0x00FFFFFF;
    if (addr<0x00200000)
    {
-      if (addr<0x000008a0)
-         return &cpuram[addr];
-      if (addr>0x00003fff && addr<0x00018000)
+      if (addr>0x00003fff && addr<0x00014000)
       {
-         switch (addr)  /* Thanks Koyote */
+         if (__builtin_expect(((addr & 0xFFF8u) == 0x6F80u) || addr == 0x6DA2u, 0))
          {
-            case 0x6F80:
-               mainram[addr-0x00004000] = 0xFF;
-               break;
-            case 0x6F80+1:
-               mainram[addr-0x00004000] = 0x03;
-               break;
-            case 0x6F85:
-               mainram[addr-0x00004000] = 0x00;
-               break;
-            case 0x6F82:
-               mainram[addr-0x00004000] = ngpInputState;
-               break;
-            case 0x6DA2:
-               mainram[addr-0x00004000] = 0x80;
-               break;
+            switch (addr)  /* Thanks Koyote */
+            {
+               case 0x6F80:
+                  mainram[addr-0x00004000] = 0xFF;
+                  break;
+               case 0x6F80+1:
+                  mainram[addr-0x00004000] = 0x03;
+                  break;
+               case 0x6F85:
+                  mainram[addr-0x00004000] = 0x00;
+                  break;
+               case 0x6F82:
+                  mainram[addr-0x00004000] = ngpInputState;
+                  break;
+               case 0x6DA2:
+                  mainram[addr-0x00004000] = 0x80;
+                  break;
+            }
          }
          return &mainram[addr-0x00004000];
       }
+      if (addr<0x000008a0)
+         return &cpuram[addr];
    }
    else
    {
       if (addr<0x00400000)
       {
-         if (ngpSaveIsCpuAddrInWindow(addr))
-            return &ngpSaveBuf[ngpSaveCpuAddrToOffset(addr)];
-
-         return &mainrom[(addr-0x00200000)];
+         const unsigned int off = addr - 0x00200000u;
+         return __builtin_expect(off < mainrom_size, 1) ? &mainrom[off] : 0;
       }
 
       if(addr<0x00800000)
@@ -122,10 +124,8 @@ static inline const unsigned char* get_address(unsigned int addr)
 
       if (addr<0x00A00000)
       {
-         if (ngpSaveIsCpuAddrInWindow(addr))
-            return &ngpSaveBuf[ngpSaveCpuAddrToOffset(addr)];
-
-         return &mainrom[(addr-(0x00800000-0x00200000))];
+         const unsigned int off = addr - (0x00800000u - 0x00200000u);
+         return (off < mainrom_size) ? &mainrom[off] : 0;
       }
 
       if(addr<0x00FF0000)
@@ -141,45 +141,46 @@ static TLCS_MEMORY_HOT_ATTR INLINE unsigned char tlcsMemReadB(unsigned int addr)
 {
 	addr&= 0x00FFFFFF;
 
-	if(currentCommand == COMMAND_INFO_READ)
-        return flashReadInfo(addr);
-
 	if (addr < 0x00200000)
    {
-      if (addr < 0x000008A0)
+      if (addr > 0x00003FFF && addr < 0x00014000)
       {
-         if(addr == 0xBC)
-            ngpSoundExecute();
-         return cpuram[addr];
-      }
-      else if (addr > 0x00003FFF && addr < 0x00018000)
-      {
-         switch (addr)  /* Thanks Koyote */
+         if (__builtin_expect(((addr & 0xFFF8u) == 0x6F80u) || addr == 0x6DA2u, 0))
          {
-            case 0x6DA2:
-               return 0x80;
-            case 0x6F80:
-               return 0xFF;
-            case 0x6F80+1:
-               return 0x03;
-            case 0x6F85:
-               return 0x00;
-            case 0x6F82:
-               return ngpInputState;
-            default:
-               break;
+            switch (addr)  /* Thanks Koyote */
+            {
+               case 0x6DA2:
+                  return 0x80;
+               case 0x6F80:
+                  return 0xFF;
+               case 0x6F80+1:
+                  return 0x03;
+               case 0x6F85:
+                  return 0x00;
+               case 0x6F82:
+                  return ngpInputState;
+               default:
+                  break;
+            }
          }
          return mainram[addr-0x00004000];
+      }
+      else if (addr < 0x000008A0)
+      {
+         if(__builtin_expect(addr == 0xBC, 0))
+            ngpSoundExecute();
+         return cpuram[addr];
       }
    }
    else
    {
+      if(__builtin_expect(currentCommand == COMMAND_INFO_READ, 0))
+         return flashReadInfo(addr);
+
       if (addr < 0x00400000)
       {
-         if (ngpSaveIsCpuAddrInWindow(addr))
-               return ngpSaveBuf[ngpSaveCpuAddrToOffset(addr)];
-
-         return mainrom[(addr-0x00200000)];
+         const unsigned int off = addr - 0x00200000u;
+         return __builtin_expect(off < mainrom_size, 1) ? mainrom[off] : 0xFF;
       }
 
       if (addr < 0x00800000)
@@ -187,10 +188,8 @@ static TLCS_MEMORY_HOT_ATTR INLINE unsigned char tlcsMemReadB(unsigned int addr)
 
       if (addr < 0x00A00000)
       {
-         if (ngpSaveIsCpuAddrInWindow(addr))
-               return ngpSaveBuf[ngpSaveCpuAddrToOffset(addr)];
-
-         return mainrom[(addr-(0x00800000-0x00200000))];
+         const unsigned int off = addr - (0x00800000u - 0x00200000u);
+         return (off < mainrom_size) ? mainrom[off] : 0xFF;
       }
 
       if (addr < 0x00ff0000)
@@ -202,7 +201,7 @@ static TLCS_MEMORY_HOT_ATTR INLINE unsigned char tlcsMemReadB(unsigned int addr)
 }
 
 /* read a word from a memory address (addr) */
-static INLINE unsigned short tlcsMemReadW(unsigned int addr)
+static TLCS_MEMORY_HOT_ATTR INLINE unsigned short tlcsMemReadW(unsigned int addr)
 {
 #ifdef TARGET_GP2X
    register unsigned short i asm("r0");
@@ -240,7 +239,7 @@ static INLINE unsigned short tlcsMemReadW(unsigned int addr)
 }
 
 /* read a long word from a memory address (addr) */
-static INLINE unsigned int tlcsMemReadL(unsigned int addr)
+static TLCS_MEMORY_HOT_ATTR INLINE unsigned int tlcsMemReadL(unsigned int addr)
 {
 #ifdef TARGET_GP2X
    register unsigned int i asm("r0");
@@ -287,7 +286,18 @@ static INLINE unsigned int tlcsMemReadL(unsigned int addr)
 static TLCS_MEMORY_HOT_ATTR INLINE void tlcsMemWriteB(unsigned int addr, unsigned char data)
 {
    addr&= 0x00FFFFFF;
-   if (addr<0x000008a0)
+   if (addr>0x00003fff && addr<0x00014000)
+   {
+      if (__builtin_expect(addr == 0x87E2 && mainram[0x47F0] != 0xAA, 0))
+         return;		/* disallow writes to GEMODE */
+
+      if (__builtin_expect((addr - 0x8100u) < 0x300u || addr == 0x8012u, 0))
+         ngp_palette_dirty = 1;
+
+      mainram[addr-0x00004000] = data;
+      return;
+   }
+   else if (addr<0x000008a0)
    {
       switch(addr)
       {
@@ -327,14 +337,6 @@ static TLCS_MEMORY_HOT_ATTR INLINE void tlcsMemWriteB(unsigned int addr, unsigne
             break;
       }
       cpuram[addr] = data;
-      return;
-   }
-   else if (addr>0x00003fff && addr<0x00018000)
-   {
-      if (addr == 0x87E2 && mainram[0x47F0] != 0xAA)
-         return;		/* disallow writes to GEMODE */
-
-      mainram[addr-0x00004000] = data;
       return;
    }
    else if (addr>=0x00200000 && addr<0x00400000)

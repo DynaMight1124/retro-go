@@ -1459,9 +1459,9 @@ const CartInfo table[] =
     {"de61a0b171e909a5a4cfcf81d146dbcb",  "PITFAL", BANK_4K,   CTR_LJOY,      SPEC_NONE,      MODE_NO,    VB,   HB,  ANA1_0,  PAL,   52,    245,   100,   4, 12},    // Pitfall! (1982) (PAL).bin
     {"55ef6ab2321ca0c3d369e63d59c059c8",  "PITFAL", BANK_4K,   CTR_LJOY,      SPEC_NONE,      MODE_NO,    VB,   HB,  ANA1_0,  PAL,   34,    210,   100,   4, 30},    // Pitfall! (1982) (PAL).bin
     {"90369a64007a375bac633d85f1e02fcc",  "PITFAL", BANK_4K,   CTR_LJOY,      SPEC_NONE,      MODE_NO,    VB,   HB,  ANA1_0,  NTSC,  34,    210,   100,   4,  6},    // Pitfall 256 v1.20 (2017) (Thomas Jentzsch) (NTSC).bin
-    {"6d842c96d5a01967be9680080dd5be54",  "PITFA2", BANK_DPC,  CTR_LJOY,      SPEC_WAVEDIRC,  MODE_NO,   !VB,   HB,  ANA1_0,  NTSC,  34,    197,   100,   5,  2},    // Pitfall II - Lost Caverns (1983).bin
-    {"490eed07d4691b27f473953fbea6541a",  "PITFA2", BANK_DPC,  CTR_LJOY,      SPEC_WAVEDIRC,  MODE_NO,   !VB,   HB,  ANA1_0,  NTSC,  34,    197,   100,   5,  2},    // Pitfall II - Lost Caverns (1983).bin
-    {"e34c236630c945089fcdef088c4b6e06",  "PITFA2", BANK_DPC,  CTR_LJOY,      SPEC_WAVEDIRC,  MODE_NO,   !VB,   HB,  ANA1_0,  PAL,   61,    240,   100,   5,  0},    // Pitfall II - Lost Caverns (1983) (PAL).bin
+    {"6d842c96d5a01967be9680080dd5be54",  "PITFA2", BANK_DPC,  CTR_LJOY,      SPEC_WAVEDIRC,  MODE_NO,    VB,   HB,  ANA1_0,  NTSC,  34,    197,   100,   5,  2},    // Pitfall II - Lost Caverns (1983).bin
+    {"490eed07d4691b27f473953fbea6541a",  "PITFA2", BANK_DPC,  CTR_LJOY,      SPEC_WAVEDIRC,  MODE_NO,    VB,   HB,  ANA1_0,  NTSC,  34,    197,   100,   5,  2},    // Pitfall II - Lost Caverns (1983).bin
+    {"e34c236630c945089fcdef088c4b6e06",  "PITFA2", BANK_DPC,  CTR_LJOY,      SPEC_WAVEDIRC,  MODE_NO,    VB,   HB,  ANA1_0,  PAL,   61,    240,   100,   5,  0},    // Pitfall II - Lost Caverns (1983) (PAL).bin
     {"17e5bddc16d520b62ea465b5c1057755",  "??????", BANK_E7,   CTR_LJOY,      SPEC_NONE,      MODE_NO,   !VB,  !HB,  ANA1_0,  NTSC,  31,    202,   100,   0,  0},    // PITKATNTS.bin
     {"d9fbf1113114fb3a3c97550a0689f10f",  "??????", BANK_4K,   CTR_LJOY,      SPEC_NONE,      MODE_NO,    VB,   HB,  ANA1_0,  NTSC,  39,    210,    97,   0,  3},    // Pizza Chef (1983).bin
     {"82efe7984783e23a7c55266a5125c68e",  "??????", BANK_4K,   CTR_LJOY,      SPEC_NONE,      MODE_NO,    VB,   HB,  ANA1_0,  NTSC,  34,    210,   100,   0,  3},    // Pizza Chef (1983).bin
@@ -1832,7 +1832,7 @@ const CartInfo table[] =
     {"1bef389e3dd2d4ca4f2f60d42c932509",  "??????", BANK_4K,   CTR_LJOY,      SPEC_NONE,      MODE_FF,    VB,   HB,  ANA1_0,  PAL,   57,    245,   100,   0,  2},    // Space Robot (Dimax - Sinmax) (PAL).bin
     {"c4d888bcf532e7c9c5fdeafbb145266a",  "??????", BANK_4K,   CTR_LJOY,      SPEC_NONE,      MODE_FF,    VB,   HB,  ANA1_0,  PAL,   59,    245,   100,   0,  0},    // Space Robot (Dimax - Sinmax) (PAL).bin
     {"03db2942cfbea51633726853c81a7b17",  "SPAROC", BANK_DPCP, CTR_LJOY,      SPEC_DPCPNOC,   MODE_FF,   !VB,  !HB,  ANA1_0,  NTSC,  34,    202,   100,   0,  8},    // Space Rocks - Encore.bin
-    {"6fce528556f11a1721db8cfc95d5547a",  "SPAROC", BANK_DPCP, CTR_LJOY,      SPEC_DPCPNOC,   MODE_NO,   !VB,  !HB,  ANA1_0,  NTSC,  34,    202,   100,   0,  8},    // Space Rocks - TE Encore.bin
+    {"6fce528556f11a1721db8cfc95d5547a",  "SPAROC", BANK_DPCP, CTR_LJOY,      SPEC_DPCPNOC,   MODE_FF,   !VB,  !HB,  ANA1_0,  NTSC,  34,    202,   100,   0,  8},    // Space Rocks - TE Encore.bin
     {"fe395b292e802ea16b3b5782b21ee686",  "SPAROC", BANK_DPCP, CTR_LJOY,      SPEC_DPCPNOC,   MODE_FF,   !VB,  !HB,  ANA1_0,  NTSC,  34,    202,   100,   0,  8},    // Space Rocks.bin
     {"898143773824663efe88d0a3a0bb1ba4",  "??????", BANK_FE,   CTR_LJOY,      SPEC_NONE,      MODE_NO,    VB,   HB,  ANA1_0,  NTSC,  34,    210,    92,   0,  1},    // Space Shuttle (1983) [FE Bankswitching].bin
     {"5894c9c0c1e7e29f3ab86c6d3f673361",  "??????", BANK_F8,   CTR_LJOY,      SPEC_NONE,      MODE_NO,    VB,   HB,  ANA1_0,  NTSC,  34,    210,    92,   0,  1},    // Space Shuttle (1983).bin
@@ -2407,9 +2407,9 @@ void SetOtherDatabaseFieldDefaults(void)
   if (strcmp(myCartInfo.gameID, "FROST2") == 0)   myCartInfo.soundQuality = SOUND_WAVE; // Because this game already has SPEC_DPCPOPT we can't also set SPEC_WAVEDIRC
   if (myCartInfo.special == SPEC_WAVEDIRC)        myCartInfo.soundQuality = SOUND_WAVE;
   
-  myCartInfo.thumbOptimize = 0;
-  if (myCartInfo.special == SPEC_DPCPOPT) myCartInfo.thumbOptimize = 1;
-  if (myCartInfo.special == SPEC_DPCPNOC) myCartInfo.thumbOptimize = 2;
+  myCartInfo.thumbOptimize = THUMB_NORMAL;                                                // Standard Optimization by default
+  if (myCartInfo.special == SPEC_DPCPOPT) myCartInfo.thumbOptimize = THUMB_NORMAL;        // Standard Optimization
+  if (myCartInfo.special == SPEC_DPCPNOC) myCartInfo.thumbOptimize = THUMB_NO_COLLISION;  // Standard Optimization with No Collision
 
   myCartInfo.aButton = BUTTON_FIRE;
   myCartInfo.bButton = BUTTON_FIRE;
@@ -2701,7 +2701,7 @@ uInt8 Cartridge::autodetectType(const uInt8* image, uInt32 size)
   // ----------------------------------------------------------------
   if (myCartInfo.special == SPEC_AR)
   {
-      cartDriver = 5;   // AR carts must use the special driver
+      cartDriver = CART_DRIVER_AR;   // AR carts must use the special driver
 
       if ((strcmp(myCartInfo.gameID, "MINDMA") == 0))
       {
@@ -2710,16 +2710,16 @@ uInt8 Cartridge::autodetectType(const uInt8* image, uInt32 size)
   }
   else if (myCartInfo.banking == BANK_DPC)
   {
-      cartDriver = 12;  // DPC carts must use the special driver
+      cartDriver = CART_DRIVER_DPC;  // DPC carts must use the special driver
   }
   else if (myCartInfo.banking == BANK_CTY)
   {
-      cartDriver = 13;  // CTY carts can use the special driver
+      cartDriver = CART_DRIVER_CTY;  // CTY carts can use the special driver
   }
   else if (myCartInfo.banking == BANK_DPCP)
   {
       isCDFJPlus = false;
-      cartDriver = 8;   // DPC+ carts must use the special driver
+      cartDriver = CART_DRIVER_DPCP;   // DPC+ carts must use the special driver
 
       if (!bFoundInDAT)
       {
@@ -2739,22 +2739,23 @@ uInt8 Cartridge::autodetectType(const uInt8* image, uInt32 size)
   {
       isCDFJPlus = (searchForBytes5(image, size, 'P', 'L', 'U', 'S', 'C') ? true:false);
 
-      cartDriver = (isCDFJPlus ? 10:9); // The isCDFJPlus flag is set in isProbablyCDF()
+      cartDriver = (isCDFJPlus ? CART_DRIVER_CDFJP : CART_DRIVER_CDFJ); // The isCDFJPlus flag is set in isProbablyCDF()
 
       // ----------------------------------------------------------------------------------
       // These carts need a little extra oomph from the CPU so we have a special optmized
       // driver that requires the Atari 6502 native code to be no more than 2 banks (8K).
       // ----------------------------------------------------------------------------------
-      if (strstr(my_filename, "turbo") != 0)     cartDriver = 11;  //CDFJ++
-      if (strstr(my_filename, "elevator") != 0) {cartDriver = 11; bElevatorAgent = true;} //CDFJ++
-      if (strstr(my_filename, "gorf") != 0)      cartDriver = 11;  //CDFJ++
-      if (strstr(my_filename, "tutankham") != 0) cartDriver = 11;  //CDFJ++
-      if (strstr(my_filename, "spiders") != 0)   cartDriver = 11;  //CDFJ++
+      if (strstr(my_filename, "turbo") != 0)     cartDriver = CART_DRIVER_CDFJPP;  //CDFJ++
+      if (strstr(my_filename, "elevator") != 0)  cartDriver = CART_DRIVER_CDFJPP;  //CDFJ++
+      if (strstr(my_filename, "gorf") != 0)      cartDriver = CART_DRIVER_CDFJPP;  //CDFJ++
+      if (strstr(my_filename, "tutankham") != 0) cartDriver = CART_DRIVER_CDFJPP;  //CDFJ++
+      if (strstr(my_filename, "spiders") != 0)   cartDriver = CART_DRIVER_CDFJPP;  //CDFJ++
+      if (strstr(my_filename, "zaxxon") != 0)    cartDriver = CART_DRIVER_CDFJPP;  //CDFJ++
 
-      // For the CDF/CDFJ banking we need all the power we can get... turn on a reasonable level of optmization and minimal sound
+      // For the CDF/CDFJ banking we need all the power we can get... turn on a reasonable level of optimization and minimal sound
       if (!bFoundInDAT)
       {
-          if (myCartInfo.thumbOptimize < 2) myCartInfo.thumbOptimize = 2;
+          if (myCartInfo.thumbOptimize < THUMB_NO_COLLISION) myCartInfo.thumbOptimize = THUMB_NO_COLLISION;
           if (myCartInfo.soundQuality != SOUND_WAVE)  myCartInfo.soundQuality = SOUND_10KHZ;
 
           // -----------------------------------------------------------------------
@@ -2810,6 +2811,18 @@ uInt8 Cartridge::autodetectType(const uInt8* image, uInt32 size)
               myCartInfo.xButton = BUTTON_SHIFT_UP;
           }
           else
+          if (strstr(my_filename, "zaxxon") != 0)
+          {
+              myCartInfo.hBlankZero = 0;
+              myCartInfo.vblankZero = 0;
+              myCartInfo.displayStartScanline = 32;
+              myCartInfo.displayNumScalines = 210;
+              myCartInfo.yOffset = 12;
+              myCartInfo.xButton = BUTTON_SHIFT_UP;
+              myCartInfo.yButton = BUTTON_SHIFT_DN;
+              myCartInfo.thumbOptimize = THUMB_NC_FRAMESKIP; // This one needs frame skip
+          }
+          else
           if (strstr(my_filename, "cobra") != 0)
           {
               myCartInfo.frame_mode = MODE_FF;
@@ -2861,7 +2874,7 @@ uInt8 Cartridge::autodetectType(const uInt8* image, uInt32 size)
           else
           if (strstr(my_filename, "elevator") != 0)
           {
-              myCartInfo.thumbOptimize = 3; // This one needs frame skip
+              myCartInfo.thumbOptimize = THUMB_NC_FRAMESKIP; // This one needs frame skip
               myCartInfo.controllerType = CTR_GENESIS;
               myCartInfo.hBlankZero = 0;
               myCartInfo.vblankZero = 0;
@@ -2869,6 +2882,7 @@ uInt8 Cartridge::autodetectType(const uInt8* image, uInt32 size)
               myCartInfo.displayNumScalines = 208;
               myCartInfo.yOffset = 14;
               myCartInfo.xButton = BUTTON_SHIFT_UP;
+              bElevatorAgent = true; // Extra frame skip (50% frames!!)
           }
           else
           if (strstr(my_filename, "tutankham") != 0)
@@ -2920,7 +2934,7 @@ uInt8 Cartridge::autodetectType(const uInt8* image, uInt32 size)
           else
           if (strstr(my_filename, "draconian") != 0)
           {
-              myCartInfo.thumbOptimize = 3; // This one needs frame skip
+              myCartInfo.thumbOptimize = THUMB_NC_FRAMESKIP; // This one needs frame skip
               myCartInfo.soundQuality = SOUND_WAVE;
               myCartInfo.hBlankZero = 1;
               myCartInfo.vblankZero = 0;
@@ -3423,9 +3437,10 @@ bool Cartridge::isProbablyDPCplus(const uInt8* image, uInt32 size)
 bool Cartridge::isProbablyCDF(const uInt8* image, uInt32 size)
 {
   isCDFJPlus = (searchForBytes5(image, size, 'P', 'L', 'U', 'S', 'C') ? true:false);
+  int cdfCount = searchForBytes3(image, size, 'C', 'D', 'F');
 
-  // DPC+ ARM code has occurrences of the string CDF (or CDFJ)
-  return searchForBytes3(image, size, 'C', 'D', 'F');
+  // DPC+ ARM code has multiple occurrences of the string CDF (or CDFJ)
+  return ((cdfCount + isCDFJPlus) >= 2); // Need to see at least two instances of the pattern
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

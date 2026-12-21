@@ -18,10 +18,10 @@ extern "C" {
 #endif
 
 // Memory Sections
-#define SECTION_ITCM IRAM_ATTR
-#define ITCM_CODE    IRAM_ATTR
-#define SECTION_DTCM 
-#define DTCM_DATA    
+#define SECTION_ITCM
+#define ITCM_CODE
+#define SECTION_DTCM
+#define DTCM_DATA
 
 // NDS Types
 typedef uint8_t  u8;

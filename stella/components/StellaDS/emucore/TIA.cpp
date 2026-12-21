@@ -175,6 +175,7 @@ uInt8   bWaveDirectSound
  = 0;
 uInt8   bFrameSkipCDFJ               
  = 0;
+uInt8   bRetroGoSkipFrame = 0;
 uInt8   bNoCollisionDetection        
  = 0;
 uInt8*  ourPlayerReflectTable       = NULL;
@@ -478,19 +479,30 @@ ITCM_CODE void TIA::update()
   myDSFramePointer = BG_GFX;
 
   bWaveDirectSound = (myCartInfo.soundQuality == SOUND_WAVE);
-  
-  bNoCollisionDetection = (myCartInfo.thumbOptimize & 2) ? 1:0;
-  
 
-  // If the cart requires frame skipping (mostly for Turbo Arcade and Draconian)
-  // then we set the skip flag for every other pair of frames
-  if (myCartInfo.thumbOptimize == 3)
+  // -------------------------------------------------------------------------
+  // Many of the CDFJ and later games do not need the TIA collision detection.
+  // -------------------------------------------------------------------------
+  if (cartDriver < CART_DRIVER_DPCP)
+  {
+      bNoCollisionDetection = 0;
+  }
+  else
+  {
+      bNoCollisionDetection = (myCartInfo.thumbOptimize) ? 1:0;
+  }
+
+  // -------------------------------------------------------------------------------
+  // If the cart requires frame skipping (mostly for Elevator Agent and Draconian)
+  // then we set the skip flag for some frames depending on how much speed we need.
+  // -------------------------------------------------------------------------------
+  if (myCartInfo.thumbOptimize == THUMB_NC_FRAMESKIP)
   {
       extern uInt8 bElevatorAgent;
       if (bElevatorAgent)
         bFrameSkipCDFJ = ((gTotalAtariFrames & 0x02) ? 1:0);    // Heavy Frameskip (2 on, 2 off)
       else
-        bFrameSkipCDFJ = ((gTotalAtariFrames & 0x03) ? 0:1);    // Moderate Frameskip (3 on, 1 off)
+        bFrameSkipCDFJ = ((gTotalAtariFrames & 0x07) ? 0:1);    // Light Frameskip (7 on, 1 off)
   }
   else bFrameSkipCDFJ = 0;
 
@@ -501,20 +513,20 @@ ITCM_CODE void TIA::update()
   // --------------------------------------------------------------------
   switch (cartDriver)
   {
-      case 1: mySystem->m6502().execute_4K();            break;   // If we are 2K or 4K (non-banked), we can run faster here...
-      case 2: mySystem->m6502().execute_F8();            break;   // If we are F8, we can run faster here...
-      case 3: mySystem->m6502().execute_F6();            break;   // If we are F6, we can run faster here...
-      case 4: mySystem->m6502().execute_F4();            break;   // If we are F4, we can run faster here...
-      case 5: mySystem->m6502().execute_AR();            break;   // If we are AR, we can run faster here...
-      case 6: mySystem->m6502().execute_F8SC();          break;   // If we are F8SC, we can run faster here...
-      case 7: mySystem->m6502().execute_F6SC();          break;   // If we are F6SC, we can run faster here...
-      case 8: mySystem->m6502().execute_DPCP();          break;   // If we are DPC+, we can run faster here...
-      case 9: mySystem->m6502().execute_CDFJ();          break;   // If we are CDF/CDFJ, we can run faster here...
-      case 10: mySystem->m6502().execute_CDFJPlus();     break;   // If we are CDFJ+, we can run faster here...
-      case 11: mySystem->m6502().execute_CDFJPlusPlus(); break;   // If we are CDFJ+ PLUS!!, we can run faster here... This is non-standard but highly optmized for games like Elevator Agent
-      case 12: mySystem->m6502().execute_DPC();          break;   // If we are DPC (Pitfall II), we can run faster here...
-      case 13: mySystem->m6502().execute_CTY();          break;   // If we are CTY (Cherity), we can run faster here...
-      default: mySystem->m6502().execute();              break;   // Otherwise the normal execute driver
+      case CART_DRIVER_4K:      mySystem->m6502().execute_4K();            break;   // If we are 2K or 4K (non-banked), we can run faster here...
+      case CART_DRIVER_F8:      mySystem->m6502().execute_F8();            break;   // If we are F8, we can run faster here...
+      case CART_DRIVER_F6:      mySystem->m6502().execute_F6();            break;   // If we are F6, we can run faster here...
+      case CART_DRIVER_F4:      mySystem->m6502().execute_F4();            break;   // If we are F4, we can run faster here...
+      case CART_DRIVER_AR:      mySystem->m6502().execute_AR();            break;   // If we are AR, we can run faster here...
+      case CART_DRIVER_F8SC:    mySystem->m6502().execute_F8SC();          break;   // If we are F8SC, we can run faster here...
+      case CART_DRIVER_F6SC:    mySystem->m6502().execute_F6SC();          break;   // If we are F6SC, we can run faster here...
+      case CART_DRIVER_DPCP:    mySystem->m6502().execute_DPCP();          break;   // If we are DPC+, we can run faster here...
+      case CART_DRIVER_CDFJ:    mySystem->m6502().execute_CDFJ();          break;   // If we are CDF/CDFJ, we can run faster here...
+      case CART_DRIVER_CDFJP:   mySystem->m6502().execute_CDFJPlus();      break;   // If we are CDFJ+, we can run faster here...
+      case CART_DRIVER_CDFJPP:  mySystem->m6502().execute_CDFJPlusPlus();  break;   // If we are CDFJ+ PLUS!!, we can run faster here... This is non-standard but highly optimized for games like Elevator Agent
+      case CART_DRIVER_DPC:     mySystem->m6502().execute_DPC();           break;   // If we are DPC (Pitfall II), we can run faster here...
+      case CART_DRIVER_CTY:     mySystem->m6502().execute_CTY();           break;   // If we are CTY (Cherity), we can run faster here...
+      default:                  mySystem->m6502().execute();               break;   // Otherwise the normal execute driver
   }
   stack_executionStatus = (volatile int*)&debug[19];   // In theory not needed but in case someone tries to access this outside of the emulation driver
 }
@@ -794,11 +806,11 @@ void TIA::computePlayerMaskTable()
         }
         else if(mode == 0x04)
         {
-          if (myCartInfo.special == SPEC_MELTDOWN) // Hack for Meltdown to compensate for NUSIZ hit during Player Draw - the effect will show 2 player sprites at double-size 
+          if (myCartInfo.special == SPEC_MELTDOWN) // Hack for Meltdown to compensate for NUSIZ hit during Player Draw - the effect will show 2 player sprites at double-size
           {
-              if((enable == 0) && (x >= 0) && (x <= 16))
+              if((enable == 0) && (x >= 0) && (x <= 32))
                 ourPlayerMaskTable[0][enable][mode][x % 160] = 0x80 >> x / 2;
-              else if(((x - 64) >= 0) && ((x - 64) <= 16))
+              else if(((x - 64) >= 0) && ((x - 64) <= 32))
                 ourPlayerMaskTable[0][enable][mode][x % 160] = 0x80 >> (x - 64) / 2;
           }
           else
@@ -811,11 +823,11 @@ void TIA::computePlayerMaskTable()
         }
         else if(mode == 0x05)
         {
-          if (myCartInfo.special == SPEC_MELTDOWN) // Hack for Meltdown to compensate for NUSIZ hit during Player Draw - the effect will show 2 player sprites at double-size 
+          if (myCartInfo.special == SPEC_MELTDOWN) // Hack for Meltdown to compensate for NUSIZ hit during Player Draw - the effect will show 2 player sprites at double-size
           {
-              if((enable == 0) && (x >= 0) && (x <= 16))
+              if((enable == 0) && (x >= 0) && (x <= 32))
                 ourPlayerMaskTable[0][enable][mode][x % 160] = 0x80 >> x / 2;
-              else if(((x - 64) >= 0) && ((x - 64) <= 16))
+              else if(((x - 64) >= 0) && ((x - 64) <= 32))
                 ourPlayerMaskTable[0][enable][mode][x % 160] = 0x80 >> (x - 64) / 2;
           }
           else
@@ -1080,20 +1092,16 @@ void TIA::computePlayfieldMaskTable()
               if (enabled == last_enabled)  \
               {  \
                   *mfp = last_color;  \
-                  if (hpos < 80) {if (++hpos == 80) last_enabled=255;}  \
+                  if (hpos < 80)  \
+                  {  \
+                      if (++hpos == 80) last_enabled = 255;  \
+                  }  \
               }  \
               else  \
               {  \
                   myCollision |= ourCollisionTable[enabled];  \
-                  if (hpos < 80)  \
-                  {  \
-                      last_color = myColor[myPriorityEncoder[0][enabled]];  \
-                      hpos++;  \
-                  }  \
-                  else  \
-                  {  \
-                      last_color = myColor[myPriorityEncoder[1][enabled]];  \
-                  }  \
+                  last_color = myColor[myPriorityEncoder[hpos >= 80][enabled]];  \
+                  if (hpos < 80) hpos++;  \
                   *mfp = last_color;  \
                   last_enabled = enabled;  \
               }
@@ -1154,7 +1162,7 @@ ITCM_CODE void TIA::updateFrame(Int32 clock)
   // to even have a chance of keeping up... Check that here and render 2 frames,
   // then skip 2 frames, etc. It causes minor flicker but we're desperate!
   // -------------------------------------------------------------------------------------
-  if (bFrameSkipCDFJ) return;
+  if (bFrameSkipCDFJ || bRetroGoSkipFrame) return;
 
   // ---------------------------------------------------------------
   // See if we're in the nondisplayable portion of the screen or if
@@ -1582,9 +1590,9 @@ uInt8 poke_needs_update_display[]
 {
     1,1,0,1,1,1,1,1,   1,1,1,1,1,1,1,1,
     1,1,1,1,1,0,0,0,   0,0,0,1,1,1,1,1,
-    
-    1,1,1,1,1,1,1,1,   1,1,1,1,0,0,0,0,
-    0,0,0,0,0,0,0,0,   0,0,0,0,0,0,0,0
+
+    1,1,1,1,1,1,1,1,   1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,   1,1,1,1,1,1,1,1
 };
 
 uInt8 player_reset_pos[] =

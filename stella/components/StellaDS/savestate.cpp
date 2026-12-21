@@ -10,7 +10,6 @@
 #include <unistd.h>
 
 #include "StellaDS.h"
-#include "printf.h"
 #include "Console.hxx"
 #include "SaveKey.hxx"
 #include "TIASound.hxx"
@@ -213,7 +212,7 @@ typedef struct {
 Offsets_t myPageOffsets[64];
 uInt16 myExecutionStatus = 0x0000;
 
-void SaveState(const char *filename)
+bool SaveState(const char *filename)
 {
     memset(myPageOffsets, 0x00, sizeof(myPageOffsets));
 
@@ -273,7 +272,7 @@ void SaveState(const char *filename)
     }
 
     FILE * fp = fopen(filename, "wb");
-    if (!fp) return;
+    if (!fp) return false;
 
     uInt16 save_ver = SAVE_VERSION;
     fwrite(&save_ver,                   sizeof(save_ver),                   1, fp);
@@ -437,9 +436,7 @@ void SaveState(const char *filename)
     fwrite(&myCyclesAtBankswitchInit,   sizeof(myCyclesAtBankswitchInit),  1, fp);
     fwrite(&myPendingBank,              sizeof(myPendingBank),             1, fp);
 
-    static char tmp_buf[SOUND_SIZE * 2];
-    memcpy(tmp_buf, tia_buf,            SOUND_SIZE * 2);
-    fwrite(tmp_buf,                     SOUND_SIZE * 2,                    1, fp);
+    fwrite(tia_buf,                     SOUND_SIZE * 2,                    1, fp);
     
     fwrite(reg_sys,                     16 * sizeof(uInt32),               1, fp);
     fwrite(&cFlag,                      sizeof(cFlag),                     1, fp);
@@ -488,13 +485,15 @@ void SaveState(const char *filename)
     memset(spare, 0, 116);
     fwrite(spare,                       116,                               1, fp);
     
-    fclose(fp);
+    bool ok = !ferror(fp);
+    if (fclose(fp) != 0) ok = false;
+    return ok;
 }
 
-void LoadState(const char *filename)
+bool LoadState(const char *filename)
 {
     FILE *fp = fopen(filename, "rb");
-    if (!fp) return;
+    if (!fp) return false;
 
     uInt16 save_ver = 0xFFFF;
     fread(&save_ver,                   sizeof(save_ver),                   1, fp);
@@ -660,9 +659,7 @@ void LoadState(const char *filename)
         fread(&myCyclesAtBankswitchInit,   sizeof(myCyclesAtBankswitchInit),  1, fp);
         fread(&myPendingBank,              sizeof(myPendingBank),             1, fp);
         
-        static char tmp_buf[SOUND_SIZE * 2];
-        fread(tmp_buf,                     SOUND_SIZE * 2,                    1, fp);
-        memcpy(tia_buf, tmp_buf,           SOUND_SIZE * 2);
+        fread(tia_buf,                     SOUND_SIZE * 2,                    1, fp);
 
         fread(reg_sys,                     16 * sizeof(uInt32),               1, fp);
         fread(&cFlag,                      sizeof(cFlag),                     1, fp);
@@ -707,7 +704,9 @@ void LoadState(const char *filename)
         fread(&deltaCyclesX10,             sizeof(deltaCyclesX10),            1, fp);
         fread(&myOperationType,            sizeof(myOperationType),           1, fp);            
         
+        bool ok = !ferror(fp);
         fclose(fp);
+        if (!ok) return false;
 
         for (int i=0; i<64; i++)
         {
@@ -755,7 +754,10 @@ void LoadState(const char *filename)
         }
 
         bInitialDiffSet = true;
+        return true;
     }
+    fclose(fp);
+    return false;
 }
 
 void dsSaveStateHandler() {}

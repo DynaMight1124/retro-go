@@ -133,6 +133,7 @@ void gwenesis_vdp_set_buffer(unsigned short *ptr_screen_buffer);
 void gwenesis_vdp_render_line(int line);
 
 void gwenesis_vdp_render_config();
+void gwenesis_vdp_update_playfield_size(void);
 
 unsigned int gwenesis_vdp_get_status();
 void gwenesis_vdp_get_debug_status(char *s);

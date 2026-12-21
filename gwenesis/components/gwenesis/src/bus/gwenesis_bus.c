@@ -21,12 +21,16 @@ __license__ = "GPLv3"
 #include <string.h>
 #include <assert.h>
 #include <ctype.h>
+#ifdef RETRO_GO
+#include <rg_system.h>
+#endif
 
 #include "m68k.h"
 
 #include "ym2612.h"
 #include "z80inst.h"
 #include "gwenesis_bus.h"
+#include "gwenesis_eeprom.h"
 #include "gwenesis_io.h"
 #include "gwenesis_vdp.h"
 #include "gwenesis_sn76489.h"
@@ -77,6 +81,212 @@ extern unsigned short gwenesis_vdp_status;
 // TMSS
 int tmss_state = 0;
 int tmss_count = 0;
+
+// Cartridge battery-backed SRAM & S&K standalone lock-on slot
+unsigned int gwenesis_rom_fast_limit = 0x800000;
+int gwenesis_region_override = GWENESIS_REGION_AUTO;
+unsigned int gwenesis_rom_length = 0;
+int gwenesis_ssf2_enabled = 0;
+unsigned char gwenesis_ssf2_banks[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+static int gwenesis_sk_alone = 0;
+static unsigned char *SRAM_DATA = NULL;
+static unsigned int sram_alloc_size = 0;
+static unsigned int sram_start = 0;
+static unsigned int sram_end = 0;
+static unsigned int sram_size = 0;
+static unsigned int sram_mask = 0;
+static int sram_enabled = 0;
+static int sram_active = 0;
+static int sram_readonly = 0;
+static int sram_odd_only = 0;
+static int sram_even_only = 0;
+static int sram_dirty = 0;
+
+static inline unsigned int gwenesis_rom_fast_limit_compute(void)
+{
+  unsigned int limit = 0x800000;
+  if (gwenesis_ssf2_enabled && limit > 0x80000)
+    limit = 0x80000;
+  if (gwenesis_sk_alone && limit > 0x200000)
+    limit = 0x200000;
+  if (sram_active && limit > sram_start)
+    limit = sram_start;
+  if (gwenesis_eeprom_mapper_active())
+  {
+    unsigned int eeprom_min = gwenesis_eeprom_min_read_addr();
+    if (limit > eeprom_min)
+      limit = eeprom_min;
+  }
+  return limit;
+}
+
+unsigned char *gwenesis_sram_get_data(size_t *size)
+{
+  if (!sram_enabled || !SRAM_DATA || sram_size == 0)
+    return NULL;
+  if (size)
+    *size = sram_size;
+  return SRAM_DATA;
+}
+
+int gwenesis_sram_is_dirty(void)
+{
+  return sram_dirty;
+}
+
+void gwenesis_sram_clear_dirty(void)
+{
+  sram_dirty = 0;
+}
+
+void gwenesis_sram_mark_dirty(void)
+{
+  sram_dirty = 1;
+}
+
+static void gwenesis_sram_init(size_t rom_size)
+{
+  gwenesis_rom_length = (unsigned int)rom_size;
+  gwenesis_ssf2_enabled = 0;
+  for (int i = 0; i < 8; i++)
+    gwenesis_ssf2_banks[i] = (unsigned char)i;
+
+  gwenesis_rom_fast_limit = 0x800000;
+  gwenesis_sk_alone = 0;
+  sram_enabled = 0;
+  sram_active = 0;
+  sram_readonly = 0;
+  sram_odd_only = 0;
+  sram_even_only = 0;
+  sram_dirty = 0;
+  sram_size = 0;
+  sram_mask = 0;
+
+  if (rom_size < 0x200)
+    return;
+
+  if (rom_size > 0x400000)
+  {
+    gwenesis_ssf2_enabled = 1;
+    printf("SSF2 mapper enabled (ROM size: %u KB)\n", (unsigned)(rom_size / 1024));
+  }
+
+  /* Sonic & Knuckles standalone (2 MB): leave $200000-$3FFFFF lock-on slot empty */
+  if (rom_size <= 0x200000)
+  {
+    char title[49];
+    for (int i = 0; i < 48; i++)
+      title[i] = (char)FETCH8ROM(0x150 + i);
+    title[48] = '\0';
+    if (strstr(title, "SONIC & KNUCKLES") != NULL)
+    {
+      gwenesis_sk_alone = 1;
+      gwenesis_rom_fast_limit = gwenesis_rom_fast_limit_compute();
+      return;
+    }
+  }
+
+  int hdr_sram_detected = 0;
+  unsigned char hdr_sram_type = 0;
+  unsigned int hdr_sram_start = 0;
+  unsigned int hdr_sram_end = 0;
+
+  if (FETCH8ROM(0x1B0) == 'R' && FETCH8ROM(0x1B1) == 'A')
+  {
+    hdr_sram_detected = 1;
+    hdr_sram_type = FETCH8ROM(0x1B2);
+    hdr_sram_start = ((unsigned int)FETCH8ROM(0x1B4) << 24) |
+                     ((unsigned int)FETCH8ROM(0x1B5) << 16) |
+                     ((unsigned int)FETCH8ROM(0x1B6) << 8)  |
+                     ((unsigned int)FETCH8ROM(0x1B7));
+    hdr_sram_end   = ((unsigned int)FETCH8ROM(0x1B8) << 24) |
+                     ((unsigned int)FETCH8ROM(0x1B9) << 16) |
+                     ((unsigned int)FETCH8ROM(0x1BA) << 8)  |
+                     ((unsigned int)FETCH8ROM(0x1BB));
+
+    /* Standard SRAM (skip EEPROM headers where start == end or type == 0xE8) */
+    if ((hdr_sram_type & 0xA0) == 0xA0 && hdr_sram_type != 0xE8 &&
+        hdr_sram_end > hdr_sram_start && hdr_sram_start < 0x800000)
+    {
+      unsigned int start = hdr_sram_start & ~1u;
+      unsigned int end = hdr_sram_end | 1u;
+      unsigned int span = (end - start) + 1;
+      sram_odd_only = ((hdr_sram_type & 0x18) == 0x18);
+      sram_even_only = ((hdr_sram_type & 0x18) == 0x10);
+      unsigned int bytes = (sram_odd_only || sram_even_only) ? (span >> 1) : span;
+      if (bytes > 0x10000)
+        bytes = 0x10000;
+      unsigned int pow2 = 0x400; /* minimum 1 KB */
+      while (pow2 < bytes && pow2 < 0x10000)
+        pow2 <<= 1;
+
+      sram_start = start;
+      sram_end = end;
+      sram_size = pow2;
+      sram_mask = pow2 - 1;
+      if (!SRAM_DATA || sram_alloc_size < sram_size)
+      {
+#ifdef RETRO_GO
+        SRAM_DATA = rg_alloc(sram_size, MEM_SLOW);
+#else
+        SRAM_DATA = calloc(1, sram_size);
+#endif
+        sram_alloc_size = SRAM_DATA ? sram_size : 0;
+      }
+      if (SRAM_DATA)
+      {
+        memset(SRAM_DATA, 0xFF, sram_size);
+        sram_enabled = 1;
+        /* If SRAM does not overlap ROM, enable it by default (e.g. Sonic 3). */
+        sram_active = (rom_size <= sram_start) ? 1 : 0;
+        printf("Cartridge SRAM: %u bytes @ 0x%06X-0x%06X (type=0x%02X, active=%d)\n",
+               sram_size, sram_start, sram_end, hdr_sram_type, sram_active);
+      }
+    }
+  }
+
+  /* Serial I2C EEPROM & J-CART autodetection (GPGX database + header hint) */
+  char product[15];
+  for (int i = 0; i < 14; i++)
+    product[i] = (char)FETCH8ROM(0x180 + i);
+  product[14] = '\0';
+  uint16_t checksum = (uint16_t)(((unsigned int)FETCH8ROM(0x18E) << 8) | FETCH8ROM(0x18F));
+  uint32_t rom_first_long = ((uint32_t)FETCH8ROM(0) << 24) |
+                            ((uint32_t)FETCH8ROM(1) << 16) |
+                            ((uint32_t)FETCH8ROM(2) << 8)  |
+                            ((uint32_t)FETCH8ROM(3));
+
+  if (gwenesis_eeprom_detect(product, checksum, rom_first_long,
+                             hdr_sram_detected, hdr_sram_start, hdr_sram_end,
+                             hdr_sram_type))
+  {
+    unsigned int eeprom_sz = gwenesis_eeprom_size();
+    sram_active = 0;
+    sram_readonly = 0;
+    sram_odd_only = 0;
+    sram_even_only = 0;
+    sram_size = eeprom_sz;
+    sram_mask = eeprom_sz - 1;
+    if (!SRAM_DATA || sram_alloc_size < sram_size)
+    {
+#ifdef RETRO_GO
+      SRAM_DATA = rg_alloc(sram_size, MEM_SLOW);
+#else
+      SRAM_DATA = calloc(1, sram_size);
+#endif
+      sram_alloc_size = SRAM_DATA ? sram_size : 0;
+    }
+    if (SRAM_DATA)
+    {
+      memset(SRAM_DATA, 0xFF, sram_size);
+      sram_enabled = 1;
+      gwenesis_eeprom_set_storage(SRAM_DATA, sram_mask);
+      printf("Cartridge Serial I2C EEPROM: %u bytes\n", sram_size);
+    }
+  }
+
+  gwenesis_rom_fast_limit = gwenesis_rom_fast_limit_compute();
+}
 
 /******************************************************************************
  *
@@ -151,6 +361,7 @@ void load_cartridge(unsigned char *buffer, size_t size)
 
 
     set_region();
+    gwenesis_sram_init(size);
 }
 
 #endif
@@ -182,7 +393,7 @@ void power_on() {
 //     gwenesis_SN76489_Init(3579545, GWENESIS_AUDIO_BUFFER_LENGTH_NTSC*60,AUDIO_FREQ_DIVISOR);
 //   }
   
-  gwenesis_SN76489_Init(3579545, 888*60,AUDIO_FREQ_DIVISOR);
+  gwenesis_SN76489_Init(3579545, 444*60, AUDIO_FREQ_DIVISOR * 2);
 
 }
 
@@ -193,6 +404,8 @@ void power_on() {
  *
  ******************************************************************************/
 void reset_emulation() {
+  for (int i = 0; i < 8; i++)
+    gwenesis_ssf2_banks[i] = (unsigned char)i;
   // Send a reset pulse to Z80 CPU
   z80_pulse_reset();
   // Send a reset pulse to Z80 M68K
@@ -212,6 +425,22 @@ void reset_emulation() {
  ******************************************************************************/
 void set_region()
 {    
+    if (gwenesis_region_override == GWENESIS_REGION_US) {
+      printf("Region override: Oversea-NTSC USA 60Hz\n");
+      gwenesis_io_set_reg(0, 0x81);
+      return;
+    }
+    if (gwenesis_region_override == GWENESIS_REGION_JAPAN) {
+      printf("Region override: Domestic-NTSC Japan 60Hz\n");
+      gwenesis_io_set_reg(0, 0x01);
+      return;
+    }
+    if (gwenesis_region_override == GWENESIS_REGION_EUROPE) {
+      printf("Region override: Oversea-PAL Europe 50Hz\n");
+      gwenesis_io_set_reg(0, 0xC1);
+      return;
+    }
+
   /*
     old style : JUE characters
     J : Domestic 60Hz (Asia)
@@ -346,6 +575,14 @@ static inline unsigned int gwenesis_bus_map_z80_address(unsigned int address) {
  ******************************************************************************/
 static inline unsigned int gwenesis_bus_map_io_address(unsigned int address)
 {
+  if ((address & 0xFF00) == 0x3000)
+  {
+    if (gwenesis_ssf2_enabled && (address & 0xFF) >= 0xF2)
+      return SSF2_BANK_CTRL;
+    if (!gwenesis_eeprom_enabled)
+      return SRAM_CTRL;
+    return NONE;
+  }
   unsigned int range = (address & 0x1000) ;
   switch (range) {
   case 0:      return IO_CTRL;
@@ -372,8 +609,14 @@ unsigned int gwenesis_bus_map_address(unsigned int address) {
   unsigned int range = (address & 0xFF0000) >> 16;
 
   // Check mask and select memory type
-  if (range < 0x80) //        ROM ADDRESS 0x000000 - 0x3FFFFF
+  if (range < 0x80 || (gwenesis_ssf2_enabled && range < 0xA0 && address < gwenesis_rom_length))
+  {
+    if (__builtin_expect(gwenesis_sk_alone && address >= 0x200000 && address < 0x400000, 0))
+      return NONE;
+    if (__builtin_expect(sram_active && address >= sram_start && address <= sram_end, 0))
+      return SRAM_ADDR;
     return ROM_ADDR;
+  }
 
   else if (range == 0xA0) // Z80 ADDRESS 0xA00000 - 0xA0FFFF
     return gwenesis_bus_map_z80_address(address);
@@ -406,7 +649,29 @@ static inline unsigned int gwenesis_bus_read_memory_8(unsigned int address) {
     return gwenesis_vdp_read_memory_8(address);
 
   case ROM_ADDR:
+    if (__builtin_expect(gwenesis_eeprom_handles_read(address), 0))
+      return gwenesis_eeprom_read8(address);
+    if (__builtin_expect(gwenesis_ssf2_enabled, 0))
+    {
+      unsigned int phys = (address < 0x400000)
+          ? (((unsigned int)gwenesis_ssf2_banks[(address >> 19) & 7] << 19) | (address & 0x7FFFF))
+          : address;
+      return (phys < gwenesis_rom_length) ? ROM_DATA[phys ^ 1] : 0xFF;
+    }
     return FETCH8ROM(address);
+
+  case SRAM_ADDR:
+  {
+    unsigned int off = address - sram_start;
+    if (sram_odd_only)
+      return (address & 1) ? SRAM_DATA[(off >> 1) & sram_mask] : 0xFF;
+    if (sram_even_only)
+      return !(address & 1) ? SRAM_DATA[(off >> 1) & sram_mask] : 0xFF;
+    return SRAM_DATA[off & sram_mask];
+  }
+
+  case SRAM_CTRL:
+    return 0xFF;
 
   case RAM_ADDR:
     return FETCH8RAM(address);
@@ -425,22 +690,19 @@ static inline unsigned int gwenesis_bus_read_memory_8(unsigned int address) {
     return YM2612Read(m68k_cycles_master());
 
   case Z80_SN76489_ADDR:
-    return 0xff;
-
   case Z80_BANK_ADDR:
     return 0xff;
 
   case TMSS_CTRL:
     bus_log(__FUNCTION__,"TMS");
     if (tmss_state == 0)
-      return TMSS[address & 0x4];
+      return TMSS[address & 0x3];
     return 0xFF;
 
   default:
      bus_log(__FUNCTION__," default read 8 %x", address);
-    return 0x00;
+    return 0xFF;
   }
-  return 0x00;
 }
 
 static inline unsigned int gwenesis_bus_read_memory_16(unsigned int address) {
@@ -456,16 +718,38 @@ static inline unsigned int gwenesis_bus_read_memory_16(unsigned int address) {
     return FETCH16RAM(address);
 
   case ROM_ADDR:
+    if (__builtin_expect(gwenesis_eeprom_handles_read(address), 0))
+      return gwenesis_eeprom_read16(address);
+    if (__builtin_expect(gwenesis_ssf2_enabled, 0))
+    {
+      unsigned int phys = (address < 0x400000)
+          ? (((unsigned int)gwenesis_ssf2_banks[(address >> 19) & 7] << 19) | (address & 0x7FFFF))
+          : address;
+      return (phys + 1 < gwenesis_rom_length) ? (*(unsigned short *)&ROM_DATA[phys]) : 0xFFFF;
+    }
     return FETCH16ROM(address);
+
+  case SRAM_ADDR:
+  {
+    unsigned int off = address - sram_start;
+    if (sram_odd_only)
+      return 0xFF00 | SRAM_DATA[(off >> 1) & sram_mask];
+    if (sram_even_only)
+      return ((unsigned int)SRAM_DATA[(off >> 1) & sram_mask] << 8) | 0xFF;
+    return ((unsigned int)SRAM_DATA[off & sram_mask] << 8) | SRAM_DATA[(off + 1) & sram_mask];
+  }
+
+  case SRAM_CTRL:
+    return 0xFFFF;
 
   case IO_CTRL:
     return gwenesis_io_read_ctrl(address & 0x1F);
 
   case Z80_CTRL:
-  //  ret_value = z80_read_ctrl(address & 0xFFFF); 
-   // return ret_value | ret_value << 8;
-    address &=0xFFFF;
-        return (z80_read_ctrl(address) << 8) | z80_read_ctrl(address | 1);
+    address &= 0xFFFF;
+    if (address == 0x1100)
+      return z80_read_busack_word();
+    return (z80_read_ctrl(address) << 8) | z80_read_ctrl(address | 1);
 
 
   case Z80_RAM_ADDR:
@@ -478,10 +762,8 @@ static inline unsigned int gwenesis_bus_read_memory_16(unsigned int address) {
 
 
   case Z80_SN76489_ADDR:
-    return 0xff;
-
   case Z80_BANK_ADDR:
-    return 0xff;
+    return 0xffff;
 
   default:
     bus_log(__FUNCTION__,"read mem 16 default %x", address);
@@ -509,6 +791,63 @@ static inline void gwenesis_bus_write_memory_8(unsigned int address,
 
   case RAM_ADDR:
     WRITE8RAM(address, value);
+    return;
+
+  case ROM_ADDR:
+    if (__builtin_expect(gwenesis_eeprom_handles_write(address), 0))
+      gwenesis_eeprom_write8(address, value);
+    return;
+
+  case SRAM_ADDR:
+    if (!sram_readonly)
+    {
+      unsigned int off = address - sram_start;
+      if (sram_odd_only)
+      {
+        if (address & 1)
+        {
+          SRAM_DATA[(off >> 1) & sram_mask] = value & 0xFF;
+          sram_dirty = 1;
+        }
+      }
+      else if (sram_even_only)
+      {
+        if (!(address & 1))
+        {
+          SRAM_DATA[(off >> 1) & sram_mask] = value & 0xFF;
+          sram_dirty = 1;
+        }
+      }
+      else
+      {
+        SRAM_DATA[off & sram_mask] = value & 0xFF;
+        sram_dirty = 1;
+      }
+    }
+    return;
+
+  case SRAM_CTRL:
+    if ((address & 0xFF) == 0xF1 && sram_enabled && !gwenesis_eeprom_enabled)
+    {
+      sram_active = (value & 1);
+      sram_readonly = (value & 2) != 0;
+      gwenesis_rom_fast_limit = gwenesis_rom_fast_limit_compute();
+    }
+    return;
+
+  case SSF2_BANK_CTRL:
+    if (gwenesis_ssf2_enabled)
+    {
+      unsigned int slot = ((address & 0xFF) - 0xF0) >> 1;
+      if (slot >= 1 && slot <= 7)
+      {
+        unsigned int max_bank = (gwenesis_rom_length > 0) ? ((gwenesis_rom_length - 1) >> 19) : 0;
+        unsigned int bank = value & 0x3F;
+        if (bank > max_bank)
+          bank = max_bank;
+        gwenesis_ssf2_banks[slot] = (unsigned char)bank;
+      }
+    }
     return;
 
   case IO_CTRL:
@@ -541,7 +880,7 @@ static inline void gwenesis_bus_write_memory_8(unsigned int address,
   case TMSS_CTRL:
 
     if (tmss_state == 0) {
-      TMSS[address & 0x4] = value;
+      TMSS[address & 0x3] = value;
       tmss_count++;
       if (tmss_count == 4)
         tmss_state = 1;
@@ -569,6 +908,56 @@ static inline void gwenesis_bus_write_memory_16(unsigned int address,
 
   case RAM_ADDR:
     WRITE16RAM(address, value);
+    return;
+
+  case SRAM_ADDR:
+    if (!sram_readonly)
+    {
+      unsigned int off = address - sram_start;
+      if (sram_odd_only)
+      {
+        SRAM_DATA[(off >> 1) & sram_mask] = value & 0xFF;
+      }
+      else if (sram_even_only)
+      {
+        SRAM_DATA[(off >> 1) & sram_mask] = (value >> 8) & 0xFF;
+      }
+      else
+      {
+        SRAM_DATA[off & sram_mask] = (value >> 8) & 0xFF;
+        SRAM_DATA[(off + 1) & sram_mask] = value & 0xFF;
+      }
+      sram_dirty = 1;
+    }
+    return;
+
+  case ROM_ADDR:
+    if (__builtin_expect(gwenesis_eeprom_handles_write(address), 0))
+      gwenesis_eeprom_write16(address, value);
+    return;
+
+  case SRAM_CTRL:
+    if ((address & 0xFE) == 0xF0 && sram_enabled && !gwenesis_eeprom_enabled)
+    {
+      sram_active = (value & 1);
+      sram_readonly = (value & 2) != 0;
+      gwenesis_rom_fast_limit = gwenesis_rom_fast_limit_compute();
+    }
+    return;
+
+  case SSF2_BANK_CTRL:
+    if (gwenesis_ssf2_enabled)
+    {
+      unsigned int slot = ((address & 0xFF) - 0xF0) >> 1;
+      if (slot >= 1 && slot <= 7)
+      {
+        unsigned int max_bank = (gwenesis_rom_length > 0) ? ((gwenesis_rom_length - 1) >> 19) : 0;
+        unsigned int bank = value & 0x3F;
+        if (bank > max_bank)
+          bank = max_bank;
+        gwenesis_ssf2_banks[slot] = (unsigned char)bank;
+      }
+    }
     return;
 
   case Z80_RAM_ADDR:

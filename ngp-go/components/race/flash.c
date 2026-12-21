@@ -14,6 +14,9 @@
  */
 
 #include <string.h>
+#ifdef ESP_PLATFORM
+#include <rg_system.h>
+#endif
 // #include <streams/file_stream.h>
 #ifdef _WIN32
 #include <direct.h>
@@ -44,6 +47,7 @@ unsigned char ngpSaveBufActive = 0;
 unsigned char ngpSaveBufDirty = 0;
 unsigned char ngpSaveBufValid = 0;
 unsigned char ngpSaveBufChip = 0;
+unsigned int ngpSaveWinStart = 0xFFFFFFFFu;
 unsigned char *ngpSaveBuf = NULL;
 static size_t saveBufSize = 0x10000;
 
@@ -214,40 +218,30 @@ void flashWriteByte(unsigned int addr, unsigned char data, unsigned char operati
 {
    unsigned char chip = 0;
    unsigned int localAddr = addr;
-   unsigned int offset;
-   
-   if(addr < 0x200000)
+
+   if (!mainrom || addr >= mainrom_size)
+      return;
+
+   if (addr < 0x200000)
    {
       chip = 0;
       localAddr = addr;
-      blocksDirty[0][blockNumFromAddr(addr)] = 1;
-      needToWriteFile = 1;
    }
-   else if(addr < 0x400000)
+   else if (addr < 0x400000)
    {
       chip = 1;
       localAddr = addr - 0x200000;
-      blocksDirty[1][blockNumFromAddr(addr)] = 1;
-      needToWriteFile = 1;
    }
    else
       return;
 
-   if(!ngpSaveBufActive)
-      return;
+   blocksDirty[chip][blockNumFromAddr(localAddr)] = 1;
+   needToWriteFile = 1;
 
-   if(chip != ngpSaveBufChip)
-      return;
-
-   if(!ngpSaveIsLocalAddrInWindow(localAddr))
-      return;
-
-   offset = localAddr - bootBlockStartAddr;
-
-   if(operation == FLASH_ERASE)
-      ngpSaveBuf[offset] = 0xFF;
+   if (operation == FLASH_ERASE)
+      mainrom[addr] = 0xFF;
    else
-      ngpSaveBuf[offset] &= data;
+      mainrom[addr] &= data;
 
    ngpSaveBufDirty = 1;
 }
@@ -416,6 +410,8 @@ void flashShutdown(void)
       free(ngpSaveBuf);
       ngpSaveBuf = NULL;
    }
+   ngpSaveBufActive = false;
+   ngpSaveWinStart = 0xFFFFFFFFu;
 
    
 }
@@ -423,21 +419,129 @@ void flashShutdown(void)
 /* this should be called when a ROM is loaded */
 void flashStartup(void)
 {
-   if (!ngpSaveBuf) {
-      ngpSaveBuf = (uint8_t*)malloc(saveBufSize);
+   memset(blocksDirty, 0, sizeof(blocksDirty));
+   needToWriteFile = 0;
+   ngpSaveBufDirty = 0;
+   ngpSaveBufActive = (mainrom != NULL && mainrom_size > 0) ? 1 : 0;
+   ngpSaveWinStart = 0xFFFFFFFFu;
+}
+
+void flashApplySaveData(const void *data, size_t size)
+{
+   if (!data || !mainrom || mainrom_size == 0)
+      return;
+
+   const unsigned char *bytes = (const unsigned char *)data;
+
+   if (size >= sizeof(struct NGFheaderStruct)) {
+      struct NGFheaderStruct hdr;
+      memcpy(&hdr, bytes, sizeof(hdr));
+      if (hdr.version == FLASH_VALID_ID && hdr.fileLen <= size) {
+         size_t pos = sizeof(hdr);
+         for (unsigned short i = 0; i < hdr.numBlocks; ++i) {
+            if (pos + sizeof(struct blockStruct) > size)
+               break;
+            struct blockStruct blk;
+            memcpy(&blk, bytes + pos, sizeof(blk));
+            pos += sizeof(blk);
+            if (pos + blk.len > size)
+               break;
+
+            unsigned char chip = 0;
+            unsigned int localAddr = 0;
+            if (ngpSaveDecodeCpuAddr(blk.NGPCaddr, &chip, &localAddr)) {
+               unsigned int romAddr = localAddr + (chip ? 0x200000u : 0u);
+               if (romAddr + blk.len <= mainrom_size) {
+                  memcpy(&mainrom[romAddr], bytes + pos, blk.len);
+                  blocksDirty[chip][blockNumFromAddr(localAddr)] = 1;
+               }
+            }
+            pos += blk.len;
+         }
+         needToWriteFile = 0;
+         ngpSaveBufDirty = 0;
+         return;
+      }
    }
 
-   if (ngpSaveBuf) {
-      memcpy(ngpSaveBuf, &mainrom[bootBlockStartAddr], saveBufSize);
-      ngpSaveBufDirty = false;
-      ngpSaveBufActive = true;
-   } else {
-      ngpSaveBufActive = false;
+   /* Backwards compatibility with legacy 64 KB raw boot-block saves. */
+   if (size == 0x10000 && (size_t)bootBlockStartAddr + 0x10000 <= mainrom_size) {
+      memcpy(&mainrom[bootBlockStartAddr], bytes, 0x10000);
+      for (unsigned int b = 0; b < 4 && (bootBlockStartNum + b) < MAX_BLOCKS; ++b)
+         blocksDirty[0][bootBlockStartNum + b] = 1;
+      needToWriteFile = 0;
+      ngpSaveBufDirty = 0;
    }
+}
+
+void *flashBuildSaveData(size_t *outSize)
+{
+   if (outSize)
+      *outSize = 0;
+   if (!mainrom || mainrom_size == 0)
+      return NULL;
+
+   unsigned short numBlocks = 0;
+   size_t totalSize = sizeof(struct NGFheaderStruct);
+
+   for (unsigned char chip = 0; chip < 2; ++chip) {
+      for (unsigned char b = 0; b < MAX_BLOCKS; ++b) {
+         if (!blocksDirty[chip][b])
+            continue;
+         unsigned int romAddr = blockNumToAddr(chip, b);
+         unsigned int len = blockSize(b);
+         if (romAddr + len > mainrom_size)
+            continue;
+         numBlocks++;
+         totalSize += sizeof(struct blockStruct) + len;
+      }
+   }
+
+   if (numBlocks == 0)
+      return NULL;
+
+#ifdef ESP_PLATFORM
+   unsigned char *buf = (unsigned char *)rg_alloc(totalSize, MEM_SLOW);
+#else
+   unsigned char *buf = (unsigned char *)malloc(totalSize);
+#endif
+   if (!buf)
+      return NULL;
+
+   struct NGFheaderStruct hdr;
+   hdr.version = FLASH_VALID_ID;
+   hdr.numBlocks = numBlocks;
+   hdr.fileLen = (unsigned int)totalSize;
+   memcpy(buf, &hdr, sizeof(hdr));
+   size_t pos = sizeof(hdr);
+
+   for (unsigned char chip = 0; chip < 2; ++chip) {
+      for (unsigned char b = 0; b < MAX_BLOCKS; ++b) {
+         if (!blocksDirty[chip][b])
+            continue;
+         unsigned int romAddr = blockNumToAddr(chip, b);
+         unsigned int len = blockSize(b);
+         if (romAddr + len > mainrom_size)
+            continue;
+         struct blockStruct blk;
+         blk.NGPCaddr = (chip ? 0x800000u : 0x200000u) + (romAddr - (chip ? 0x200000u : 0u));
+         blk.len = len;
+         memcpy(buf + pos, &blk, sizeof(blk));
+         pos += sizeof(blk);
+         memcpy(buf + pos, &mainrom[romAddr], len);
+         pos += len;
+      }
+   }
+
+   if (outSize)
+      *outSize = totalSize;
+   return buf;
 }
 
 void vectFlashWrite(unsigned char chip, unsigned int to, unsigned char *fromAddr, unsigned int numBytes)
 {
+   if (!fromAddr)
+      return;
 
    if(chip)
       to+=0x200000;

@@ -63,6 +63,7 @@ void sound_init(int SampleRate);
 
 void dac_update(_u16* dac_buffer, int length_bytes);
 void sound_update(_u16* chip_buffer, int length_bytes);
+void sound_flush_writes(void);
 
 void dac_writeL(unsigned char a);
 void dac_write(unsigned char a);

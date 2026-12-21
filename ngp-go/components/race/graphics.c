@@ -12,6 +12,11 @@
 #include <string.h>
 #include <stdint.h>
 #include <esp_attr.h>
+#ifdef ESP_PLATFORM
+#include <rg_system.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#endif
 
 #include "types.h"
 #include "graphics.h"
@@ -56,8 +61,40 @@ extern volatile unsigned g_frame_ready;
 #define TOTALPALETTE_SIZE  4096
 uint16_t* totalpalette = NULL;
 static unsigned short *myPalettes = NULL;
+static uint32_t s_palette_ver = 1;
+unsigned char ngp_palette_dirty = 1;
+
+#ifdef ESP_PLATFORM
+#define NGP_GFX_BATCH_LINES 8
+#define NGP_GFX_MSG_SYNC_BIT 0x10000
+
+typedef struct {
+    uint8_t  oow_idx;
+    uint8_t  bg_idx;
+    uint8_t  y;
+    uint8_t  x0;
+    uint8_t  x1;
+    uint8_t  win_empty;
+    uint8_t  is_bw;
+    uint8_t  frame1;
+    uint8_t  sfX;
+    uint8_t  sfY;
+    uint8_t  sbX;
+    uint8_t  sbY;
+    uint8_t  sprX;
+    uint8_t  sprY;
+} ngp_scanline_snap_t;
+
+static ngp_scanline_snap_t s_line_snaps[NGPC_SIZEY];
+static rg_task_t *s_gfx_task = NULL;
+static SemaphoreHandle_t s_gfx_done_sem = NULL;
+static volatile bool s_gfx_task_running = false;
+static bool s_gfx_frame_active = false;
+static int s_gfx_batch_start = 0;
+static int s_gfx_batch_count = 0;
+#endif
 static unsigned dark_filter_level = 0;
-extern unsigned short *drawBuffer;
+extern unsigned char *drawBuffer;
 static MYSPRITELINE *mySprPri40 = NULL;
 static MYSPRITELINE *mySprPri80 = NULL;
 static MYSPRITELINE *mySprPriC0 = NULL;
@@ -191,7 +228,10 @@ void graphicsSetDarkFilterLevel(unsigned filterLevel)
 {
     unsigned prev = dark_filter_level;
     dark_filter_level = (filterLevel > 100) ? 100 : filterLevel;
-    if (dark_filter_level != prev) palette_init16(RMASK, GMASK, BMASK);
+    if (dark_filter_level != prev) {
+        palette_init16(RMASK, GMASK, BMASK);
+        ngp_palette_dirty = 1;
+    }
 }
 
 void palette_init8(DWORD dwRBitMask, DWORD dwGBitMask, DWORD dwBBitMask) { (void)dwRBitMask; (void)dwGBitMask; (void)dwBBitMask; }
@@ -300,14 +340,27 @@ static INLINE void RenderTileCache(TILECACHE *tC, unsigned int bw)
     }
 }
 
-void IRAM_ATTR sortSprites(unsigned int bw)
+typedef struct {
+    uint8_t  x;
+    uint8_t  y;
+    uint8_t  pal;
+    uint8_t  flip;
+    uint8_t  pri;
+    uint16_t baseTile;
+} NGP_ACTIVE_SPRITE;
+
+static NGP_ACTIVE_SPRITE s_active_sprites[64];
+static uint8_t s_line_has_sprites[NGPC_SIZEY];
+static int s_active_sprite_count = 0;
+static uint8_t s_spr_cache_valid = 0;
+static uint8_t s_spr_cache_bw = 0;
+static uint8_t s_spr_cache_x = 0;
+static uint8_t s_spr_cache_y = 0;
+
+static void IRAM_ATTR buildActiveSprites(unsigned int bw, uint8_t sprX, uint8_t sprY)
 {
-    const unsigned char lineY = (unsigned char)(*scanlineY);
-
-    mySprPri40->count = 0;
-    mySprPri80->count = 0;
-    mySprPriC0->count = 0;
-
+    memset(s_line_has_sprites, 0, sizeof(s_line_has_sprites));
+    int count = 0;
     unsigned char prevx = 0, prevy = 0;
 
     for (unsigned i = 0; i < 64; ++i)
@@ -319,32 +372,69 @@ void IRAM_ATTR sortSprites(unsigned int bw)
         prevx = (spriteCode & 0x0400 ? prevx : 0) + *(sprite_table + 4*i + 2);
         prevy = (spriteCode & 0x0200 ? prevy : 0) + *(sprite_table + 4*i + 3);
 
-        unsigned char x = (unsigned char)(prevx + *scrollSpriteX);
-        unsigned char y = (unsigned char)(prevy + *scrollSpriteY);
+        unsigned char x = (unsigned char)(prevx + sprX);
+        unsigned char y = (unsigned char)(prevy + sprY);
         if ((x > 167 && x < 249) || (y > 151 && y < 249))
             continue;
-
-        int dy = (int)lineY - (int)y;
-        if (dy < 0 || dy > 7)
+        if (y >= 152)
             continue;
 
-        mySprites[i].x    = x;
-        mySprites[i].pal  = bw ? (unsigned char)((spriteCode >> 11) & 0x04)
-                               : (unsigned char)((sprite_palette_numbers[i] & 0x0F) << 2);
-        mySprites[i].flip = (unsigned char)(spriteCode >> 8);
+        NGP_ACTIVE_SPRITE *dst = &s_active_sprites[count++];
+        dst->x        = x;
+        dst->y        = y;
+        dst->pal      = bw ? (unsigned char)((spriteCode >> 11) & 0x04)
+                           : (unsigned char)((sprite_palette_numbers[i] & 0x0F) << 2);
+        dst->flip     = (unsigned char)(spriteCode >> 8);
+        dst->pri      = (unsigned char)((spriteCode >> 11) & 0x03);
+        dst->baseTile = (unsigned short)((spriteCode & 0x01FF) << 3);
 
-        const unsigned short baseTile = (unsigned short)((spriteCode & 0x01FF) << 3);
-        const int flipV = (spriteCode & 0x4000) ? 1 : 0;
-        const unsigned short tileLine = (unsigned short)(baseTile + (flipV ? (7 - dy) : dy));
+        int yEnd = (int)y + 8;
+        if (yEnd > 152) yEnd = 152;
+        for (int ly = y; ly < yEnd; ++ly)
+            s_line_has_sprites[ly] = 1;
+    }
 
-        MYSPRITELINE *dstList = NULL;
-        switch (spriteCode & 0x1800) {
-            case 0x1800: dstList = mySprPriC0; break;
-            case 0x1000: dstList = mySprPri80; break;
-            case 0x0800: dstList = mySprPri40; break;
-            default: continue;
-        }
-        if (dstList->count >= 64) continue;
+    s_active_sprite_count = count;
+    s_spr_cache_valid = 1;
+    s_spr_cache_bw = (uint8_t)bw;
+    s_spr_cache_x = sprX;
+    s_spr_cache_y = sprY;
+}
+
+void IRAM_ATTR sortSprites(unsigned int bw, uint8_t lineY, uint8_t sprX, uint8_t sprY)
+{
+    if (lineY == 0 || !s_spr_cache_valid ||
+        s_spr_cache_bw != (uint8_t)bw ||
+        s_spr_cache_x != sprX || s_spr_cache_y != sprY)
+    {
+        buildActiveSprites(bw, sprX, sprY);
+    }
+
+    mySprPri40->count = 0;
+    mySprPri80->count = 0;
+    mySprPriC0->count = 0;
+
+    if (!s_line_has_sprites[lineY])
+        return;
+
+    const int n = s_active_sprite_count;
+    for (int i = 0; i < n; ++i)
+    {
+        const NGP_ACTIVE_SPRITE *sp = &s_active_sprites[i];
+        int dy = (int)lineY - (int)sp->y;
+        if ((unsigned int)dy > 7u)
+            continue;
+
+        mySprites[i].x    = sp->x;
+        mySprites[i].pal  = sp->pal;
+        mySprites[i].flip = sp->flip;
+
+        const unsigned short tileLine = (unsigned short)(sp->baseTile + ((sp->flip & 0x40) ? (7 - dy) : dy));
+
+        MYSPRITELINE *dstList;
+        if (sp->pri == 3)      dstList = mySprPriC0;
+        else if (sp->pri == 2) dstList = mySprPri80;
+        else                   dstList = mySprPri40;
 
         MYSPRITEREF *dst = &dstList->refs[dstList->count++];
         dst->id   = (unsigned char)i;
@@ -352,7 +442,7 @@ void IRAM_ATTR sortSprites(unsigned int bw)
     }
 }
 
-void IRAM_ATTR drawSprites(unsigned short* draw, MYSPRITEREF *sprites, int count, int x0, int x1)
+void IRAM_ATTR drawSprites(uint8_t* draw, MYSPRITEREF *sprites, int count, int x0, int x1)
 {
     unsigned int pattern,pix,cnt;
     for (int i=count-1;i>=0;--i)
@@ -364,7 +454,7 @@ void IRAM_ATTR drawSprites(unsigned short* draw, MYSPRITEREF *sprites, int count
         int cx = (spr->x>248) ? (spr->x-256) : spr->x;
         if (cx+8<=x0 || cx>=x1) continue;
 
-        unsigned short *pal = &myPalettes[spr->pal];
+        const uint8_t pal = spr->pal;
 
         if (cx<x0)
         {
@@ -373,14 +463,14 @@ void IRAM_ATTR drawSprites(unsigned short* draw, MYSPRITEREF *sprites, int count
                 pattern>>=((8-cnt)<<1);
                 for (cx=x0; pattern; ++cx) {
                     pix = pattern & 0x3;
-                    if (pix) draw[cx] = pal[pix];
+                    if (pix) draw[cx] = (uint8_t)(pal + pix);
                     pattern>>=2;
                 }
             } else {
                 pattern &= (0xffff>>((8-cnt)<<1));
                 for (cx = x0+cnt-1; pattern; --cx) {
                     pix = pattern & 0x3;
-                    if (pix) draw[cx] = pal[pix];
+                    if (pix) draw[cx] = (uint8_t)(pal + pix);
                     pattern>>=2;
                 }
             }
@@ -388,17 +478,23 @@ void IRAM_ATTR drawSprites(unsigned short* draw, MYSPRITEREF *sprites, int count
         else if (cx+7<x1)
         {
             if (spr->flip&0x80) {
-                for (; pattern; ++cx) {
-                    pix = pattern & 0x3;
-                    if (pix) draw[cx] = pal[pix];
-                    pattern>>=2;
-                }
+                if ((pix = (pattern      ) & 0x3)) draw[cx + 0] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  2) & 0x3)) draw[cx + 1] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  4) & 0x3)) draw[cx + 2] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  6) & 0x3)) draw[cx + 3] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  8) & 0x3)) draw[cx + 4] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >> 10) & 0x3)) draw[cx + 5] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >> 12) & 0x3)) draw[cx + 6] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >> 14) & 0x3)) draw[cx + 7] = (uint8_t)(pal + pix);
             } else {
-                for (cx+=7; pattern; --cx) {
-                    pix = pattern & 0x3;
-                    if (pix) draw[cx] = pal[pix];
-                    pattern>>=2;
-                }
+                if ((pix = (pattern >> 14) & 0x3)) draw[cx + 0] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >> 12) & 0x3)) draw[cx + 1] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >> 10) & 0x3)) draw[cx + 2] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  8) & 0x3)) draw[cx + 3] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  6) & 0x3)) draw[cx + 4] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  4) & 0x3)) draw[cx + 5] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  2) & 0x3)) draw[cx + 6] = (uint8_t)(pal + pix);
+                if ((pix = (pattern      ) & 0x3)) draw[cx + 7] = (uint8_t)(pal + pix);
             }
         }
         else
@@ -408,14 +504,14 @@ void IRAM_ATTR drawSprites(unsigned short* draw, MYSPRITEREF *sprites, int count
                 pattern &= (0xffff>>((8-cnt)<<1));
                 for (; pattern; ++cx) {
                     pix = pattern & 0x3;
-                    if (pix) draw[cx] = pal[pix];
+                    if (pix) draw[cx] = (uint8_t)(pal + pix);
                     pattern>>=2;
                 }
             } else {
                 pattern>>=((8-cnt)<<1);
                 for (cx+=cnt-1; pattern; --cx) {
                     pix = pattern & 0x3;
-                    if (pix) draw[cx] = pal[pix];
+                    if (pix) draw[cx] = (uint8_t)(pal + pix);
                     pattern>>=2;
                 }
             }
@@ -423,13 +519,13 @@ void IRAM_ATTR drawSprites(unsigned short* draw, MYSPRITEREF *sprites, int count
     }
 }
 
-void IRAM_ATTR drawScrollPlane(unsigned short* draw,
+void IRAM_ATTR drawScrollPlane(uint8_t* draw,
                      unsigned short* tile_table,int scrpal,
                      unsigned char dx,unsigned char dy,
                      int x0,int x1,unsigned int bw)
 {
     unsigned short*tiles;
-    unsigned short*pal;
+    uint8_t pal;
     unsigned int pattern;
     unsigned int j,count,pix,idy,tile;
     int i,x2;
@@ -450,16 +546,16 @@ void IRAM_ATTR drawScrollPlane(unsigned short* draw,
         pattern = patterns[(((tile&0x1ff))<<3) + (tile&0x4000 ? idy:dy)];
         if (pattern)
         {
-            pal = &myPalettes[scrpal + (bw ? (tile&0x2000 ? 4 : 0) : ((tile>>7)&0x3c))];
+            pal = (uint8_t)(scrpal + (bw ? (tile&0x2000 ? 4 : 0) : ((tile>>7)&0x3c)));
             if (tile&0x8000)
             {
                 pattern>>=((8-count)<<1);
-                for (j=i;pattern;++j) { pix = pattern & 0x3; if (pix) draw[j] = pal[pix]; pattern>>=2; }
+                for (j=i;pattern;++j) { pix = pattern & 0x3; if (pix) draw[j] = (uint8_t)(pal + pix); pattern>>=2; }
             }
             else
             {
                 pattern &= (0xffff>>((8-count)<<1));
-                for (j=i+count-1;pattern;--j) { pix = pattern & 0x3; if (pix) draw[j] = pal[pix]; pattern>>=2; }
+                for (j=i+count-1;pattern;--j) { pix = pattern & 0x3; if (pix) draw[j] = (uint8_t)(pal + pix); pattern>>=2; }
             }
         }
         i+=count;
@@ -475,14 +571,28 @@ void IRAM_ATTR drawScrollPlane(unsigned short* draw,
         pattern = patterns[(((tile&0x1ff))<<3) + (tile&0x4000 ? idy:dy)];
         if (pattern)
         {
-            pal = &myPalettes[scrpal + (bw ? (tile&0x2000 ? 4 : 0) : ((tile>>7)&0x3c))];
+            pal = (uint8_t)(scrpal + (bw ? (tile&0x2000 ? 4 : 0) : ((tile>>7)&0x3c)));
             if (tile&0x8000)
             {
-                for (j=i;pattern;++j) { pix = pattern & 0x3; if (pix) draw[j] = pal[pix]; pattern>>=2; }
+                if ((pix = (pattern      ) & 0x3)) draw[i + 0] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  2) & 0x3)) draw[i + 1] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  4) & 0x3)) draw[i + 2] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  6) & 0x3)) draw[i + 3] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  8) & 0x3)) draw[i + 4] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >> 10) & 0x3)) draw[i + 5] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >> 12) & 0x3)) draw[i + 6] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >> 14) & 0x3)) draw[i + 7] = (uint8_t)(pal + pix);
             }
             else
             {
-                for (j=i+7;pattern;--j) { pix = pattern & 0x3; if (pix) draw[j] = pal[pix]; pattern>>=2; }
+                if ((pix = (pattern >> 14) & 0x3)) draw[i + 0] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >> 12) & 0x3)) draw[i + 1] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >> 10) & 0x3)) draw[i + 2] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  8) & 0x3)) draw[i + 3] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  6) & 0x3)) draw[i + 4] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  4) & 0x3)) draw[i + 5] = (uint8_t)(pal + pix);
+                if ((pix = (pattern >>  2) & 0x3)) draw[i + 6] = (uint8_t)(pal + pix);
+                if ((pix = (pattern      ) & 0x3)) draw[i + 7] = (uint8_t)(pal + pix);
             }
         }
         dx+=8;
@@ -496,16 +606,16 @@ void IRAM_ATTR drawScrollPlane(unsigned short* draw,
         pattern = patterns[(((tile&0x1ff))<<3) + (tile&0x4000 ? idy:dy)];
         if (pattern)
         {
-            pal = &myPalettes[scrpal + (bw ? (tile&0x2000 ? 4 : 0) : ((tile>>7)&0x3c))];
+            pal = (uint8_t)(scrpal + (bw ? (tile&0x2000 ? 4 : 0) : ((tile>>7)&0x3c)));
             if (tile&0x8000)
             {
                 pattern &= (0xffff>>((8-count)<<1));
-                for (j=i;pattern;++j) { pix = pattern & 0x3; if (pix) draw[j] = pal[pix]; pattern>>=2; }
+                for (j=i;pattern;++j) { pix = pattern & 0x3; if (pix) draw[j] = (uint8_t)(pal + pix); pattern>>=2; }
             }
             else
             {
                 pattern>>=((8-count)<<1);
-                for (j=i+count-1;pattern;--j) { pix = pattern & 0x3; if (pix) draw[j] = pal[pix]; pattern>>=2; }
+                for (j=i+count-1;pattern;--j) { pix = pattern & 0x3; if (pix) draw[j] = (uint8_t)(pal + pix); pattern>>=2; }
             }
         }
     }
@@ -516,14 +626,14 @@ void IRAM_ATTR drawScrollPlane(unsigned short* draw,
 static void graphicsBlitInit(void)
 {
     /* back */
-    tCBack.gbp   = &drawBuffer[8*SIZEX + (8-((*scrollBackX)&7))];
+    tCBack.gbp   = NULL;
     tCBack.newScrollX = scrollBackX;
     tCBack.newScrollY = scrollBackY;
     tCBack.tileBase   = tile_table_back;
     tCBack.palette    = &palettes[16*4+16*4];
 
     /* front */
-    tCFront.gbp   = &drawBuffer[8*SIZEX + (8-((*scrollFrontX)&7))];
+    tCFront.gbp   = NULL;
     tCFront.newScrollX = scrollFrontX;
     tCFront.newScrollY = scrollFrontY;
     tCFront.tileBase   = tile_table_front;
@@ -547,15 +657,195 @@ static inline uint8_t ngpc_ifr(void) {
     return tlcsMemReadB(0x00008010);
 }
 
-static inline void fill16_fast(uint16_t* __restrict dst, uint16_t v, int count)
+static inline void fill8_fast(uint8_t* __restrict dst, uint8_t v, int count)
 {
     if (count <= 0) return;
-    // pack 2x16 en 32
-    uint32_t vv = ((uint32_t)v << 16) | v;
+    while (count > 0 && ((uintptr_t)dst & 3)) {
+        *dst++ = v;
+        count--;
+    }
+    uint32_t vvvv = (uint32_t)v * 0x01010101u;
     uint32_t* __restrict d32 = (uint32_t*)dst;
-    while (count >= 2) { *d32++ = vv; count -= 2; }
-    if (count) { *((uint16_t*)d32) = v; }
+    while (count >= 4) { *d32++ = vvvv; count -= 4; }
+    dst = (uint8_t*)d32;
+    while (count-- > 0) { *dst++ = v; }
 }
+
+static inline void refresh_my_palettes(int is_bw)
+{
+    const uint16_t neg_mask = (oowSelect && (*oowSelect & 0x80)) ? 0x0FFFu : 0u;
+    if (is_bw) {
+        for (int i = 0; i < 4; ++i) {
+            myPalettes[i]       = NGPC_TO_SDL16(bwTable[bw_palette_table[i]      & 0x07] ^ neg_mask);
+            myPalettes[4 + i]   = NGPC_TO_SDL16(bwTable[bw_palette_table[4  + i] & 0x07] ^ neg_mask);
+            myPalettes[64 + i]  = NGPC_TO_SDL16(bwTable[bw_palette_table[8  + i] & 0x07] ^ neg_mask);
+            myPalettes[68 + i]  = NGPC_TO_SDL16(bwTable[bw_palette_table[12 + i] & 0x07] ^ neg_mask);
+            myPalettes[128 + i] = NGPC_TO_SDL16(bwTable[bw_palette_table[16 + i] & 0x07] ^ neg_mask);
+            myPalettes[132 + i] = NGPC_TO_SDL16(bwTable[bw_palette_table[20 + i] & 0x07] ^ neg_mask);
+        }
+    } else if (palette_table) {
+        for (int i = 0; i < 192; ++i)
+            myPalettes[i] = NGPC_TO_SDL16(palette_table[i] ^ neg_mask);
+    }
+    for (int i = 0; i < 8; ++i) {
+        myPalettes[192 + i] = bgTable ? NGPC_TO_SDL16(bgTable[i] ^ neg_mask) : 0;
+        myPalettes[200 + i] = oowTable ? NGPC_TO_SDL16(oowTable[i] ^ neg_mask) : 0;
+    }
+    myPalettes[208] = NGPC_TO_SDL16(bwTable[0] ^ neg_mask);
+    myPalettes[209] = 0;
+    s_palette_ver++;
+    ngp_palette_dirty = 0;
+}
+
+void graphics_sync_surface_palette(uint16_t *dst_palette, uint32_t *dst_ver)
+{
+    if (!dst_palette || !myPalettes)
+        return;
+    if (ngp_palette_dirty)
+        refresh_my_palettes(m_emuInfo.machine == NGP);
+    if (!dst_ver || *dst_ver != s_palette_ver) {
+        memcpy(dst_palette, myPalettes, 210 * sizeof(uint16_t));
+        if (dst_ver)
+            *dst_ver = s_palette_ver;
+    }
+}
+
+#ifdef ESP_PLATFORM
+static void IRAM_ATTR render_scanline_snap(const ngp_scanline_snap_t *s)
+{
+    if (s->y == 0)
+        s_spr_cache_valid = 0;
+
+    uint8_t * __restrict draw = &drawBuffer[(size_t)s->y * 160];
+    if (s->win_empty) {
+        fill8_fast(draw, s->oow_idx, 160);
+        return;
+    }
+
+    const int x0 = s->x0;
+    const int x1 = s->x1;
+    if (x0 > 0) fill8_fast(draw, s->oow_idx, x0);
+    const int mid = x1 - x0;
+    if (mid > 0) fill8_fast(draw + x0, s->bg_idx, mid);
+    const int right = 160 - x1;
+    if (right > 0) fill8_fast(draw + x1, s->oow_idx, right);
+
+    sortSprites(s->is_bw, s->y, s->sprX, s->sprY);
+    if (mySprPri40->count)
+        drawSprites(draw, mySprPri40->refs, mySprPri40->count, x0, x1);
+
+    if (s->frame1 & 0x80) {
+        drawScrollPlane(draw, tile_table_front, 64,  s->sfX, s->sfY, x0, x1, s->is_bw);
+        if (mySprPri80->count)
+            drawSprites(draw, mySprPri80->refs, mySprPri80->count, x0, x1);
+        drawScrollPlane(draw, tile_table_back,  128, s->sbX, s->sbY, x0, x1, s->is_bw);
+    } else {
+        drawScrollPlane(draw, tile_table_back,  128, s->sbX, s->sbY, x0, x1, s->is_bw);
+        if (mySprPri80->count)
+            drawSprites(draw, mySprPri80->refs, mySprPri80->count, x0, x1);
+        drawScrollPlane(draw, tile_table_front, 64,  s->sfX, s->sfY, x0, x1, s->is_bw);
+    }
+
+    if (mySprPriC0->count)
+        drawSprites(draw, mySprPriC0->refs, mySprPriC0->count, x0, x1);
+}
+
+static void IRAM_ATTR gfx_render_task(void *arg)
+{
+    (void)arg;
+    rg_task_msg_t msg;
+    s_gfx_task_running = true;
+
+    while (rg_task_receive(&msg, -1)) {
+        if (msg.type == RG_TASK_MSG_STOP)
+            break;
+
+        const int packed = msg.dataInt;
+        const int start_y = (packed >> 8) & 0xFF;
+        const int count = packed & 0xFF;
+        const bool notify_sync = (packed & NGP_GFX_MSG_SYNC_BIT) != 0;
+
+        for (int i = 0; i < count; ++i)
+            render_scanline_snap(&s_line_snaps[start_y + i]);
+
+        if (notify_sync && s_gfx_done_sem)
+            xSemaphoreGive(s_gfx_done_sem);
+    }
+
+    s_gfx_task_running = false;
+}
+
+static inline void gfx_flush_batch(bool wait_sync)
+{
+    if (!s_gfx_task)
+        return;
+
+    if (s_gfx_batch_count > 0) {
+        rg_task_msg_t msg = {};
+        msg.dataInt = (s_gfx_batch_start << 8) | s_gfx_batch_count | (wait_sync ? NGP_GFX_MSG_SYNC_BIT : 0);
+        rg_task_send(s_gfx_task, &msg, -1);
+        s_gfx_batch_start += s_gfx_batch_count;
+        s_gfx_batch_count = 0;
+        s_gfx_frame_active = true;
+    } else if (wait_sync && s_gfx_frame_active) {
+        rg_task_msg_t msg = {};
+        msg.dataInt = NGP_GFX_MSG_SYNC_BIT;
+        rg_task_send(s_gfx_task, &msg, -1);
+    }
+
+    if (wait_sync && s_gfx_frame_active) {
+        xSemaphoreTake(s_gfx_done_sem, portMAX_DELAY);
+        s_gfx_frame_active = false;
+    }
+}
+
+void graphics_start_task(void)
+{
+    if (s_gfx_task)
+        return;
+    if (!s_gfx_done_sem)
+        s_gfx_done_sem = xSemaphoreCreateBinary();
+    if (!s_gfx_done_sem)
+        return;
+    s_gfx_task = rg_task_create("ngp_gfx", gfx_render_task, NULL, 2048, 24, RG_TASK_PRIORITY_3, 1);
+    if (s_gfx_task) {
+        while (!s_gfx_task_running)
+            rg_task_delay(1);
+    }
+}
+
+void graphics_sync_frame(void)
+{
+    if (!s_gfx_task)
+        return;
+    if (s_gfx_frame_active || s_gfx_batch_count > 0) {
+        gfx_flush_batch(true);
+    }
+    s_gfx_batch_start = 0;
+    s_gfx_batch_count = 0;
+}
+
+void graphics_stop_task(void)
+{
+    if (!s_gfx_task)
+        return;
+    graphics_sync_frame();
+    rg_task_msg_t stop_msg = {};
+    stop_msg.type = RG_TASK_MSG_STOP;
+    rg_task_send(s_gfx_task, &stop_msg, -1);
+    while (s_gfx_task_running)
+        rg_task_delay(1);
+    s_gfx_task = NULL;
+    if (s_gfx_done_sem) {
+        vSemaphoreDelete(s_gfx_done_sem);
+        s_gfx_done_sem = NULL;
+    }
+}
+#else
+void graphics_start_task(void) {}
+void graphics_stop_task(void) {}
+void graphics_sync_frame(void) {}
+#endif
 
 void IRAM_ATTR myGraphicsBlitLine(unsigned char render)
 {
@@ -569,9 +859,6 @@ void IRAM_ATTR myGraphicsBlitLine(unsigned char render)
     // zone visible
     if (y < 152) {
         if (render) {
-            // base pointeur
-            uint16_t* __restrict draw = &drawBuffer[(size_t)y * 160];
-
             // cache registres
             const int is_bw   = (m_emuInfo.machine == NGP);
 
@@ -592,76 +879,91 @@ void IRAM_ATTR myGraphicsBlitLine(unsigned char render)
                 (y < (uint8_t)wnd_tly) |
                 (y > (uint8_t)(wnd_tly + wnd_h));
 
-            // couleurs OOW + fond
-            const uint8_t  oow_idx = (uint8_t)(*oowSelect & 0x07);
-            const uint16_t OOWCol  = oowTable ? NGPC_TO_SDL16(oowTable[oow_idx]) : 0;
+            // couleurs OOW + fond (palette indices)
+            const uint8_t oow_idx = oowTable ? (uint8_t)(200 + (*oowSelect & 0x07)) : 209;
 
-            uint16_t bgcol;
+            uint8_t bg_idx;
             const uint8_t bgsel = *bgSelect;
-            if (bgsel & 0x80) {
-                bgcol = NGPC_TO_SDL16(bgTable[bgsel & 0x07]);
+            if ((bgsel & 0xC0) == 0x80) {
+                bg_idx = bgTable ? (uint8_t)(192 + (bgsel & 0x07)) : 209;
             } else if (is_bw) {
-                bgcol = NGPC_TO_SDL16(bwTable[0]);
+                bg_idx = 208;
             } else {
-                bgcol = palette_table ? NGPC_TO_SDL16(palette_table[0]) : 0;
+                bg_idx = palette_table ? 0 : 209;
             }
 
-            if (win_empty) {
-                // tout en OOW
-                fill16_fast(draw, OOWCol, 160);
-            } else {
-                // gauche OOW
-                if (x0 > 0) fill16_fast(draw, OOWCol, x0);
-                // milieu BG
-                const int mid = x1 - x0;
-                if (mid > 0) fill16_fast(draw + x0, bgcol, mid);
-                // droite OOW
-                const int right = 160 - x1;
-                if (right > 0) fill16_fast(draw + x1, OOWCol, right);
-            }
+            if (ngp_palette_dirty)
+                refresh_my_palettes(is_bw);
 
-            // Palettes
-            if (!win_empty && ((y & 7u) == 0u)) {
-                if (is_bw) {
-                    for (int i = 0; i < 4; ++i) {
-                        myPalettes[i]       = NGPC_TO_SDL16(bwTable[bw_palette_table[i]      & 0x07]);
-                        myPalettes[4 + i]   = NGPC_TO_SDL16(bwTable[bw_palette_table[4  + i] & 0x07]);
-                        myPalettes[64 + i]  = NGPC_TO_SDL16(bwTable[bw_palette_table[8  + i] & 0x07]);
-                        myPalettes[68 + i]  = NGPC_TO_SDL16(bwTable[bw_palette_table[12 + i] & 0x07]);
-                        myPalettes[128 + i] = NGPC_TO_SDL16(bwTable[bw_palette_table[16 + i] & 0x07]);
-                        myPalettes[132 + i] = NGPC_TO_SDL16(bwTable[bw_palette_table[20 + i] & 0x07]);
-                    }
-                } else if (palette_table) {
-                    for (int i = 0; i < 192; ++i)
-                        myPalettes[i] = NGPC_TO_SDL16(palette_table[i]);
+#ifdef ESP_PLATFORM
+            if (s_gfx_task) {
+                if (y == 0) {
+                    s_gfx_batch_start = 0;
+                    s_gfx_batch_count = 0;
+                    s_gfx_frame_active = false;
                 }
-            }
 
-            if (!win_empty) {
-                sortSprites(is_bw);
+                ngp_scanline_snap_t *s = &s_line_snaps[y];
+                s->oow_idx   = oow_idx;
+                s->bg_idx    = bg_idx;
+                s->y         = y;
+                s->x0        = (uint8_t)x0;
+                s->x1        = (uint8_t)x1;
+                s->win_empty = (uint8_t)win_empty;
+                s->is_bw     = (uint8_t)is_bw;
+                if (!win_empty) {
+                    s->frame1 = *frame1Pri;
+                    s->sfX    = *scrollFrontX;
+                    s->sfY    = (uint8_t)(*scrollFrontY + y);
+                    s->sbX    = *scrollBackX;
+                    s->sbY    = (uint8_t)(*scrollBackY + y);
+                    s->sprX   = *scrollSpriteX;
+                    s->sprY   = *scrollSpriteY;
+                }
 
-                // Ordre empilement
-                drawSprites(draw, mySprPri40->refs, mySprPri40->count, x0, x1);
+                if (s_gfx_batch_count == 0)
+                    s_gfx_batch_start = y;
+                s_gfx_batch_count++;
 
-                // plans + 0x80 entre les deux
-                const uint8_t frame1 = *frame1Pri;
-                const uint8_t sfX = *scrollFrontX, sfY = (uint8_t)(*scrollFrontY + y);
-                const uint8_t sbX = *scrollBackX,  sbY = (uint8_t)(*scrollBackY  + y);
+                if (s_gfx_batch_count >= NGP_GFX_BATCH_LINES || y == 151u) {
+                    gfx_flush_batch(false);
+                }
+            } else
+#endif
+            {
+                // Synchronous Core 0 fallback
+                uint8_t* __restrict draw = &drawBuffer[(size_t)y * 160];
 
-                if (frame1 & 0x80) {
-                    // FRONT, SPRITES 0x80, BACK
-                    drawScrollPlane(draw, tile_table_front,  64,  sfX, sfY, x0, x1, is_bw);
-                    drawSprites(draw, mySprPri80->refs, mySprPri80->count, x0, x1);
-                    drawScrollPlane(draw, tile_table_back,   128, sbX, sbY, x0, x1, is_bw);
+                if (win_empty) {
+                    fill8_fast(draw, oow_idx, 160);
                 } else {
-                    // BACK, SPRITES 0x80, FRONT
-                    drawScrollPlane(draw, tile_table_back,   128, sbX, sbY, x0, x1, is_bw);
-                    drawSprites(draw, mySprPri80->refs, mySprPri80->count, x0, x1);
-                    drawScrollPlane(draw, tile_table_front,  64,  sfX, sfY, x0, x1, is_bw);
+                    if (x0 > 0) fill8_fast(draw, oow_idx, x0);
+                    const int mid = x1 - x0;
+                    if (mid > 0) fill8_fast(draw + x0, bg_idx, mid);
+                    const int right = 160 - x1;
+                    if (right > 0) fill8_fast(draw + x1, oow_idx, right);
                 }
 
-                // sprites prio 0xC0
-                drawSprites(draw, mySprPriC0->refs, mySprPriC0->count, x0, x1);
+                if (!win_empty) {
+                    sortSprites(is_bw, y, *scrollSpriteX, *scrollSpriteY);
+                    drawSprites(draw, mySprPri40->refs, mySprPri40->count, x0, x1);
+
+                    const uint8_t frame1 = *frame1Pri;
+                    const uint8_t sfX = *scrollFrontX, sfY = (uint8_t)(*scrollFrontY + y);
+                    const uint8_t sbX = *scrollBackX,  sbY = (uint8_t)(*scrollBackY  + y);
+
+                    if (frame1 & 0x80) {
+                        drawScrollPlane(draw, tile_table_front,  64,  sfX, sfY, x0, x1, is_bw);
+                        drawSprites(draw, mySprPri80->refs, mySprPri80->count, x0, x1);
+                        drawScrollPlane(draw, tile_table_back,   128, sbX, sbY, x0, x1, is_bw);
+                    } else {
+                        drawScrollPlane(draw, tile_table_back,   128, sbX, sbY, x0, x1, is_bw);
+                        drawSprites(draw, mySprPri80->refs, mySprPri80->count, x0, x1);
+                        drawScrollPlane(draw, tile_table_front,  64,  sfX, sfY, x0, x1, is_bw);
+                    }
+
+                    drawSprites(draw, mySprPriC0->refs, mySprPriC0->count, x0, x1);
+                }
             }
         }
 
@@ -702,7 +1004,7 @@ BOOL graphics_init(void)
     }
 
     if (!myPalettes) {
-        myPalettes = calloc(192, sizeof(uint16_t));
+        myPalettes = calloc(256, sizeof(uint16_t));
     }
 
     if (palettes == NULL) {
@@ -716,7 +1018,7 @@ BOOL graphics_init(void)
 #ifdef __LIBRETRO__
     palette_init = palette_init16;
     palette_init(RMASK, GMASK, BMASK);
-    drawBuffer = (unsigned short*)screen->pixels;
+    drawBuffer = (unsigned char*)screen->pixels;
 #else
     dbg_print("in graphics_init\n");
 
@@ -749,5 +1051,7 @@ BOOL graphics_init(void)
             break;
     }
 
+    ngp_palette_dirty = 1;
+    s_spr_cache_valid = 0;
     return TRUE;
 }

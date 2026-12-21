@@ -23,12 +23,20 @@
 // Globals for Retro-Go
 static rg_app_t *app;
 static rg_surface_t *updates[2];
+static uint32_t surface_pal_ver[2];
 static rg_surface_t *last_complete_surface;
 static int current_update;
 static rg_audio_sample_t *audio_buffer;
 static char *battery_path;
 static bool emu_active;
 static size_t rom_size;
+static int opt_auto_frameskip = 0;
+static int opt_language = 1;
+static int opt_dark_filter = 0;
+
+static const char *SETTING_AUTO_FRAMESKIP = "AutoFrameskip";
+static const char *SETTING_LANGUAGE = "Language";
+static const char *SETTING_DARK_FILTER = "DarkFilter";
 
 // Task Synchronization
 static rg_task_t *audio_task_handle;
@@ -45,21 +53,6 @@ typedef struct {
     uint32_t payload_checksum;
     uint8_t rom_signature[0x40];
 } ngp_state_header_t;
-
-typedef struct {
-    int64_t started_us;
-    int64_t core_us;
-    int64_t draw_core_us;
-    int64_t skip_core_us;
-    int64_t submit_us;
-    uint32_t frames;
-    uint32_t drawn;
-    uint32_t skipped;
-    uint32_t display_late;
-    uint32_t audio_drops;
-} perf_window_t;
-
-static perf_window_t perf_window;
 
 static void map_vdp_tables(void);
 
@@ -111,7 +104,7 @@ extern "C" {
     unsigned short *oowTable = NULL;
     unsigned char *color_switch = NULL;
     unsigned char *rasterY = NULL;
-    unsigned short *drawBuffer = NULL;
+    unsigned char *drawBuffer = NULL;
 
     extern unsigned char *my_pc;
     extern int finscan;
@@ -127,7 +120,7 @@ extern "C" {
 }
 
 // Background Audio Task
-static void audio_task(void *arg) {
+static void IRAM_ATTR audio_task(void *arg) {
     (void)arg;
     rg_task_msg_t msg;
     static uint16_t psg_buf[AUDIO_BUFFER_CAPACITY];
@@ -163,6 +156,7 @@ static void pause_audio_task(bool pause) {
     if (pause && audio_task_handle) {
         while (audio_task_busy || rg_task_messages_waiting(audio_task_handle) != 0)
             rg_task_delay(1);
+        sound_flush_writes();
     }
 }
 
@@ -179,50 +173,6 @@ static void stop_audio_task(void) {
     audio_task_handle = NULL;
 }
 
-static void record_performance(bool drawn, int64_t core_us, int64_t submit_us,
-                               bool display_late, bool audio_dropped) {
-    const int64_t now = rg_system_timer();
-    if (!perf_window.started_us)
-        perf_window.started_us = now;
-
-    perf_window.frames++;
-    perf_window.core_us += core_us;
-    perf_window.submit_us += submit_us;
-    if (drawn) {
-        perf_window.drawn++;
-        perf_window.draw_core_us += core_us;
-    } else {
-        perf_window.skipped++;
-        perf_window.skip_core_us += core_us;
-    }
-    if (display_late)
-        perf_window.display_late++;
-    if (audio_dropped)
-        perf_window.audio_drops++;
-
-    const int64_t interval_us = now - perf_window.started_us;
-    if (interval_us < 3000000)
-        return;
-
-    const uint32_t frame_rate10 = (uint32_t)((uint64_t)perf_window.frames * 10000000ULL / interval_us);
-    const uint32_t draw_rate10 = (uint32_t)((uint64_t)perf_window.drawn * 10000000ULL / interval_us);
-    const uint32_t avg_core_us = (uint32_t)(perf_window.core_us / perf_window.frames);
-    const uint32_t avg_draw_us = perf_window.drawn ? (uint32_t)(perf_window.draw_core_us / perf_window.drawn) : 0;
-    const uint32_t avg_skip_us = perf_window.skipped ? (uint32_t)(perf_window.skip_core_us / perf_window.skipped) : 0;
-    const uint32_t avg_submit_us = perf_window.drawn ? (uint32_t)(perf_window.submit_us / perf_window.drawn) : 0;
-
-    RG_LOGD("NGP perf: frame=%" PRIu32 ".%" PRIu32
-            " draw=%" PRIu32 ".%" PRIu32
-            " core=%" PRIu32 "us (draw:%" PRIu32 " skip:%" PRIu32 ")"
-            " submit=%" PRIu32 "us late=%" PRIu32 " audio_drop=%" PRIu32 " fs=%d",
-            frame_rate10 / 10, frame_rate10 % 10,
-            draw_rate10 / 10, draw_rate10 % 10,
-            avg_core_us, avg_draw_us, avg_skip_us, avg_submit_us,
-            perf_window.display_late, perf_window.audio_drops, app->frameskip);
-
-    memset(&perf_window, 0, sizeof(perf_window));
-}
-
 // Utils
 static void set_defaults_after_boot(void) {
     switch (tlcsMemReadW(0x00200020)) {
@@ -232,13 +182,14 @@ static void set_defaults_after_boot(void) {
             break;
     }
     tlcsMemWriteB(0x00006F91, tlcsMemReadB(0x00200023));
-    tlcsMemWriteB(0x00006F87, 0x01);
+    tlcsMemWriteB(0x00006F87, opt_language ? 0x01 : 0x00);
     tlcsMemWriteB(0x00006F84, 0x40);
     tlcsMemWriteB(0x00006F85, 0x00);
     tlcsMemWriteB(0x00006F86, 0x00);
     tlcsMemWriteB(0x00004000, 0xC0);
     if (frame0Pri) *frame0Pri |= 0x80 | 0x40;
-    if (bgSelect) *bgSelect |= 0x80;
+    /* Leave bgSelect (0x8118) at power-on default (0x07, disabled) so B&W NGP
+     * games default to white background until they explicitly enable BG color. */
 
     // ROM specific scanline timing hack from master branch
     finscan = 198;
@@ -249,10 +200,8 @@ static void load_battery() {
     size_t size = 0;
     void *data = NULL;
     if (rg_storage_read_file(battery_path, &data, &size, 0)) {
-        if (data && size == 0x10000) {
-            memcpy(ngpSaveBuf, data, 0x10000);
-            ngpSaveBufDirty = 0;
-        }
+        if (data && size > 0)
+            flashApplySaveData(data, size);
         free(data);
         return;
     }
@@ -275,22 +224,33 @@ static void load_battery() {
     data = NULL;
     size = 0;
     if (rg_storage_read_file(legacy_path, &data, &size, 0)) {
-        if (data && size == 0x10000) {
-            memcpy(ngpSaveBuf, data, 0x10000);
-            const bool migrated = rg_storage_write_file(
-                battery_path, ngpSaveBuf, 0x10000, RG_FILE_ATOMIC_WRITE);
-            if (migrated)
-                RG_LOGI("Migrated legacy SRAM to '%s'", battery_path);
-            ngpSaveBufDirty = migrated ? 0 : 1;
+        if (data && size > 0) {
+            flashApplySaveData(data, size);
+            size_t out_size = 0;
+            void *out_buf = flashBuildSaveData(&out_size);
+            if (out_buf && out_size > 0) {
+                const bool migrated = rg_storage_write_file(
+                    battery_path, out_buf, out_size, RG_FILE_ATOMIC_WRITE);
+                if (migrated)
+                    RG_LOGI("Migrated legacy SRAM to '%s'", battery_path);
+                needToWriteFile = migrated ? 0 : 1;
+                free(out_buf);
+            }
         }
         free(data);
     }
 }
 
 static void save_battery() {
-    if (ngpSaveBufActive && ngpSaveBufDirty) {
-        if (rg_storage_write_file(battery_path, ngpSaveBuf, 0x10000, RG_FILE_ATOMIC_WRITE)) {
-            ngpSaveBufDirty = 0;
+    if (ngpSaveBufActive && needToWriteFile) {
+        size_t out_size = 0;
+        void *out_buf = flashBuildSaveData(&out_size);
+        if (out_buf && out_size > 0) {
+            if (rg_storage_write_file(battery_path, out_buf, out_size, RG_FILE_ATOMIC_WRITE)) {
+                needToWriteFile = 0;
+                ngpSaveBufDirty = 0;
+            }
+            free(out_buf);
         }
     }
 }
@@ -320,6 +280,7 @@ static bool load_state_handler(const char *filename) {
             if (success) {
                 my_pc = (unsigned char *)get_address(gen_regsPC);
                 audio_dac_init();
+                ngp_palette_dirty = 1;
                 g_frame_ready = 0;
                 s_interlace_parity = false;
             }
@@ -352,7 +313,7 @@ static bool save_state_handler(const char *filename) {
     bool success = state_store_mem(payload) != 0;
     if (success) {
         header->payload_checksum = state_checksum(payload, payload_size);
-        success = rg_storage_write_file(filename, header, size, 0);
+        success = rg_storage_write_file(filename, header, size, RG_FILE_ATOMIC_WRITE);
     }
     free(header);
     return success;
@@ -384,6 +345,7 @@ static void event_handler(int event, void *arg) {
     if (event == RG_EVENT_SHUTDOWN) {
         save_battery();
         emu_active = false;
+        graphics_stop_task();
         stop_audio_task();
     } else if (event == RG_EVENT_REDRAW) {
         rg_surface_t *surface = get_complete_surface();
@@ -392,8 +354,50 @@ static void event_handler(int event, void *arg) {
     }
 }
 
+static rg_gui_event_t auto_frameskip_cb(rg_gui_option_t *option, rg_gui_event_t event) {
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT) {
+        opt_auto_frameskip = !opt_auto_frameskip;
+        rg_settings_set_number(NS_APP, SETTING_AUTO_FRAMESKIP, opt_auto_frameskip);
+        app->frameskip = opt_auto_frameskip ? 0 : -1;
+    }
+    strcpy(option->value, opt_auto_frameskip ? _("Auto") : _("Off"));
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t language_cb(rg_gui_option_t *option, rg_gui_event_t event) {
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT) {
+        opt_language = !opt_language;
+        rg_settings_set_number(NS_APP, SETTING_LANGUAGE, opt_language);
+        tlcsMemWriteB(0x00006F87, opt_language ? 0x01 : 0x00);
+    }
+    strcpy(option->value, opt_language ? _("English") : _("Japanese"));
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t dark_filter_cb(rg_gui_option_t *option, rg_gui_event_t event) {
+    if (event == RG_DIALOG_PREV) opt_dark_filter = (opt_dark_filter > 0) ? opt_dark_filter - 10 : 50;
+    if (event == RG_DIALOG_NEXT) opt_dark_filter = (opt_dark_filter < 50) ? opt_dark_filter + 10 : 0;
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT) {
+        rg_settings_set_number(NS_APP, SETTING_DARK_FILTER, opt_dark_filter);
+        graphicsSetDarkFilterLevel((unsigned)opt_dark_filter);
+    }
+    if (opt_dark_filter == 0)
+        strcpy(option->value, _("Off"));
+    else
+        snprintf(option->value, 16, "%d%%", opt_dark_filter);
+    return RG_DIALOG_VOID;
+}
+
+static void options_handler(rg_gui_option_t *dest) {
+    *dest++ = (rg_gui_option_t){0, _("Frameskip"),   (char *)"-", RG_DIALOG_FLAG_NORMAL, &auto_frameskip_cb};
+    *dest++ = (rg_gui_option_t){0, _("Language"),    (char *)"-", RG_DIALOG_FLAG_NORMAL, &language_cb};
+    *dest++ = (rg_gui_option_t){0, _("Dark filter"), (char *)"-", RG_DIALOG_FLAG_NORMAL, &dark_filter_cb};
+    *dest++ = (rg_gui_option_t)RG_DIALOG_END;
+}
+
 static bool update_input() {
     static bool menu_key_held;
+    static uint32_t suppressed_keys;
     uint32_t gamepad = rg_input_read_gamepad();
     uint32_t state = 0;
     const uint32_t menu_keys = RG_KEY_MENU | RG_KEY_OPTION;
@@ -409,8 +413,12 @@ static bool update_input() {
         if (gamepad & RG_KEY_MENU) rg_gui_game_menu();
         else rg_gui_options_menu();
         pause_audio_task(false);
+        suppressed_keys = rg_input_read_gamepad();
         return true;
     }
+
+    suppressed_keys &= gamepad;
+    gamepad &= ~suppressed_keys;
 
     if (gamepad & RG_KEY_UP)    state |= (1u << 0);
     if (gamepad & RG_KEY_DOWN)  state |= (1u << 1);
@@ -468,9 +476,16 @@ extern "C" void app_main() {
     config.handlers.reset = reset_handler;
     config.handlers.screenshot = screenshot_handler;
     config.handlers.event = event_handler;
+    config.handlers.options = options_handler;
 
     app = rg_system_init(&config);
     rg_system_set_tick_rate(60);
+
+    opt_auto_frameskip = (int)rg_settings_get_number(NS_APP, SETTING_AUTO_FRAMESKIP, 0);
+    opt_language = (int)rg_settings_get_number(NS_APP, SETTING_LANGUAGE, 1);
+    opt_dark_filter = (int)rg_settings_get_number(NS_APP, SETTING_DARK_FILTER, 0);
+    if (opt_dark_filter < 0 || opt_dark_filter > 50)
+        opt_dark_filter = 0;
 
     battery_path = rg_emu_get_path(RG_PATH_SAVE_SRAM, app->romPath);
     if (!rg_storage_mkdir(rg_dirname(battery_path)))
@@ -487,15 +502,15 @@ extern "C" void app_main() {
 
     if (!ngp_mem_alloc_init(64 * 1024, 0x10000))
         rg_system_panic("MEM", "Failed to allocate NGP memory");
-    if (!ngp_mem_set_rom(rom_data, rom_size))
+    if (!rom_data || rom_size < 0x40 || !ngp_mem_set_rom(rom_data, rom_size))
         rg_system_panic("ROM", "Invalid NGP ROM image");
     setFlashSize(rom_size);
     if (!ngpSaveBufActive)
         rg_system_panic("SRAM", "Failed to allocate cartridge save memory");
     
-    m_emuInfo.machine = 1;
+    m_emuInfo.machine = (rom_size > 0x23 && mainrom[0x23] == 0x00) ? NGP : NGPC;
     m_emuInfo.romSize = (int)rom_size;
-    tipo_consola = 1;
+    tipo_consola = m_emuInfo.machine;
 
     cz80_bind_memory();
     if (!Cz80_allocate_flag_tables())
@@ -516,19 +531,22 @@ extern "C" void app_main() {
     set_defaults_after_boot();
 
     for (int i = 0; i < 2; ++i) {
-        /* Sequential framebuffer writes measured essentially the same in
-         * PSRAM. Reserve one internal surface for the display pipeline and
-         * spend the other surface's DRAM on CPU-active tables. */
-        const uint32_t memory = i == 0 ? MEM_FAST : MEM_SLOW;
-        updates[i] = rg_surface_create(NGP_WIDTH, NGP_HEIGHT, RG_PIXEL_565_BE, memory);
+        /* 8-bit indexed surfaces (24.3 KB + 512 B palette) fit both
+         * framebuffers and independent palettes in internal DRAM, avoiding
+         * PSRAM contention for both Core 1 rendering and display scaling. */
+        updates[i] = rg_surface_create(NGP_WIDTH, NGP_HEIGHT, RG_PIXEL_PAL565_BE, MEM_FAST);
         if (!updates[i])
             rg_system_panic("VIDEO", "Failed to allocate framebuffers");
+        surface_pal_ver[i] = 0;
     }
     current_update = 0;
-    drawBuffer = (unsigned short *)updates[current_update]->data;
+    drawBuffer = (unsigned char *)updates[current_update]->data;
 
     if (!graphics_init())
         rg_system_panic("VIDEO", "Failed to initialize RACE graphics");
+    if (opt_dark_filter > 0)
+        graphicsSetDarkFilterLevel((unsigned)opt_dark_filter);
+    graphics_start_task();
 
     load_battery();
     sound_init(AUDIO_SAMPLE_RATE);
@@ -546,7 +564,7 @@ extern "C" void app_main() {
 
     emu_active = true;
     audio_task_handle = rg_task_create(
-        "ngp_sound", audio_task, NULL, 2048, 2, RG_TASK_PRIORITY_2, 0);
+        "ngp_sound", audio_task, NULL, 2048, 2, RG_TASK_PRIORITY_2, 1);
     if (!audio_task_handle)
         rg_system_panic("AUDIO", "Failed to start audio task");
     while (!audio_task_running)
@@ -555,27 +573,18 @@ extern "C" void app_main() {
     int64_t last_battery_save = rg_system_timer();
     uint32_t audio_sample_remainder = 0;
     int skip_frames = 0;
-    /* RACE's simulation-only frames are still expensive, so Retro-Go's
-     * generic escalation to five consecutive skips reduces presentation to
-     * single-digit FPS without recovering full emulation speed. Disable the
-     * long-term controller and retain the normal one-frame overrun recovery
-     * below. Faster targets will render every frame once they meet budget. */
-    app->frameskip = -1;
+    app->frameskip = opt_auto_frameskip ? 0 : -1;
     
     while (emu_active) {
         const int64_t startTime = rg_system_timer();
         bool display_late = false;
-        bool audio_dropped = false;
-        int64_t submit_us = 0;
         int64_t audio_wait_us = 0;
         const bool draw_frame = skip_frames == 0;
 
         if (update_input())
             continue;
 
-        const int64_t core_start = rg_system_timer();
         tlcs_execute(0, draw_frame);
-        const int64_t core_us = rg_system_timer() - core_start;
 
         audio_sample_remainder += AUDIO_SAMPLE_RATE;
         const uint32_t audio_samples = audio_sample_remainder / 60;
@@ -587,44 +596,46 @@ extern "C" void app_main() {
          * discard the excess audio. Once the two-frame queue is full, wait
          * for the sound task instead. */
         const int64_t audio_wait_start = rg_system_timer();
-        audio_dropped = !rg_task_send(audio_task_handle, &audio_msg, -1);
+        rg_task_send(audio_task_handle, &audio_msg, -1);
         audio_wait_us = rg_system_timer() - audio_wait_start;
 
         if (draw_frame) {
+            graphics_sync_frame();
+            graphics_sync_surface_palette(updates[current_update]->palette, &surface_pal_ver[current_update]);
             display_late = rg_display_is_busy();
-            const int64_t submit_start = rg_system_timer();
             rg_display_submit(updates[current_update], 0);
-            submit_us = rg_system_timer() - submit_start;
             last_complete_surface = updates[current_update];
 
             current_update ^= 1;
-            drawBuffer = (unsigned short *)updates[current_update]->data;
-        }
-
-        if (rg_system_timer() - last_battery_save > 5000000) {
-            save_battery();
-            last_battery_save = rg_system_timer();
+            drawBuffer = (unsigned char *)updates[current_update]->data;
         }
 
         int64_t frameEndTime = rg_system_timer();
         /* Pacing wait is idle time, not emulator workload. */
         rg_system_tick((int)(frameEndTime - startTime - audio_wait_us));
-        record_performance(draw_frame, core_us, submit_us, display_late, audio_dropped);
 
         if (skip_frames == 0) {
-            const int64_t elapsed = frameEndTime - startTime;
-            if (app->frameskip > 0)
-                skip_frames = app->frameskip;
-            else if (elapsed > app->frameTime + 1500)
-                skip_frames = 1;
-            else if (draw_frame && display_late)
-                skip_frames = 1;
+            if (app->frameskip >= 0) {
+                const int64_t elapsed = frameEndTime - startTime - audio_wait_us;
+                if (app->frameskip > 0)
+                    skip_frames = app->frameskip;
+                else if (elapsed > app->frameTime + 1500)
+                    skip_frames = 1;
+                else if (draw_frame && display_late)
+                    skip_frames = 1;
+            }
         } else {
             skip_frames--;
+        }
+
+        if (frameEndTime - last_battery_save > 5000000) {
+            save_battery();
+            last_battery_save = rg_system_timer();
         }
     }
 
     save_battery();
+    graphics_stop_task();
     stop_audio_task();
     free(audio_buffer);
     while (rg_display_is_busy())

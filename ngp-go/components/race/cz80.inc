@@ -122,20 +122,18 @@ void ngc_cpu_writeport(int Port,int Value);
     ((s8)(*zPC++))
 
 #define FETCH_BYTE(A)		\
-   A = (mame4all_cz80_ram[((uintptr_t)zPC)-((uintptr_t)mame4all_cz80_rom)]); \
-   zPC++
+   A = (*zPC++)
 
 #define FETCH_BYTE_S(A)		\
-   A = ((s8)(mame4all_cz80_ram[((uintptr_t)zPC)-((uintptr_t)mame4all_cz80_rom)])); \
-   zPC++
+   A = ((s8)(*zPC++))
 
 #if CZ80_LITTLE_ENDIAN
 #define FETCH_WORD(A) \
-    A= ((unsigned short)(mame4all_cz80_ram[((uintptr_t)zPC)-((uintptr_t)mame4all_cz80_rom)])) | (((unsigned short)(mame4all_cz80_ram[1+((uintptr_t)zPC)-((uintptr_t)mame4all_cz80_rom)])) << 8); 	\
+    A = (unsigned short)zPC[0] | ((unsigned short)zPC[1] << 8); \
     zPC += 2
 #else
 #define FETCH_WORD(A) \
-    A= ((unsigned short)(mame4all_cz80_ram[1+((uintptr_t)zPC)-((uintptr_t)mame4all_cz80_rom)])) | (((unsigned short)(mame4all_cz80_ram[((uintptr_t)zPC)-((uintptr_t)mame4all_cz80_rom)])) << 8); 	\
+    A = ((unsigned short)zPC[0] << 8) | (unsigned short)zPC[1]; \
     zPC += 2
 #endif
 
@@ -163,37 +161,76 @@ void ngc_cpu_writeport(int Port,int Value);
 #define POST_IO                 \
     Z80_ICount = CPU->CycleIO;
 
+static inline int cz80_fast_read8(unsigned int addr)
+{
+    addr &= 0xFFFFu;
+    if (__builtin_expect(addr < 0x4000u, 1))
+        return mame4all_cz80_ram[addr];
+    return ngc_cpu_readmem16(addr);
+}
+
+static inline int cz80_fast_read16(unsigned int addr)
+{
+    addr &= 0xFFFFu;
+    if (__builtin_expect(addr < 0x3FFFu, 1))
+        return (int)mame4all_cz80_ram[addr] | ((int)mame4all_cz80_ram[addr + 1] << 8);
+    return ngc_cpu_readmem16(addr) | (ngc_cpu_readmem16((addr + 1) & 0xFFFFu) << 8);
+}
+
+static inline void cz80_fast_write8(unsigned int addr, unsigned int data)
+{
+    addr &= 0xFFFFu;
+    if (__builtin_expect(addr < 0x4000u, 1))
+    {
+        mame4all_cz80_ram[addr] = (unsigned char)data;
+        return;
+    }
+    ngc_cpu_writemem16(addr, data);
+}
+
+static inline void cz80_fast_write16(unsigned int addr, unsigned int data)
+{
+    addr &= 0xFFFFu;
+    if (__builtin_expect(addr < 0x3FFFu, 1))
+    {
+        mame4all_cz80_ram[addr] = (unsigned char)data;
+        mame4all_cz80_ram[addr + 1] = (unsigned char)(data >> 8);
+        return;
+    }
+    ngc_cpu_writemem16(addr, data);
+    ngc_cpu_writemem16((addr + 1) & 0xFFFFu, data >> 8);
+}
+
 #define READ_BYTE(A, D)                 \
-    D = ngc_cpu_readmem16(A);
+    D = cz80_fast_read8(A);
 
 #if CZ80_USE_WORD_HANDLER
 #define READ_WORD(A, D)                 \
     D = CPU->Read_Word(A);
 #elif CZ80_LITTLE_ENDIAN
 #define READ_WORD(A, D)                 \
-    D = ngc_cpu_readmem16(A) | (ngc_cpu_readmem16((A) + 1) << 8);
+    D = cz80_fast_read16(A);
 #else
 #define READ_WORD(A, D)                 \
-    D = (ngc_cpu_readmem16(A) << 8) | ngc_cpu_readmem16((A) + 1);
+    D = (cz80_fast_read8(A) << 8) | cz80_fast_read8((A) + 1);
 #endif
 
 #define READSX_BYTE(A, D)               \
-    D = (s8)ngc_cpu_readmem16(A);
+    D = (s8)cz80_fast_read8(A);
 
 #define WRITE_BYTE(A, D)                \
-    ngc_cpu_writemem16(A, D);
+    cz80_fast_write8(A, D);
 
 #if CZ80_USE_WORD_HANDLER
 #define WRITE_WORD(A, D)                \
     ngc_cpu_writemem16(A, D);
 #elif CZ80_LITTLE_ENDIAN
 #define WRITE_WORD(A, D)                \
-    ngc_cpu_writemem16(A, D);              \
-    ngc_cpu_writemem16((A) + 1, (D) >> 8);
+    cz80_fast_write16(A, D);
 #else
 #define WRITE_WORD(A, D)                \
-    ngc_cpu_writemem16(A, D);              \
-    ngc_cpu_writemem16((A) + 1, (D) >> 8);
+    cz80_fast_write8(A, D);              \
+    cz80_fast_write8((A) + 1, (D) >> 8);
 #endif
 
 #define PUSH_16(A)          \

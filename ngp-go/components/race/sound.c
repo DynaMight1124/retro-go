@@ -55,10 +55,15 @@ void ngpSoundStart(void)
 void ngpSoundExecute(void)
 {
 #if defined(DRZ80) || defined(CZ80)
-   int toRun = sndCycles/2;
-   if(ngpRunning)
-      Z80_Execute(toRun);
-   sndCycles -= toRun;
+   int toRun = sndCycles >> 1;
+   if (toRun > 0)
+   {
+      if(ngpRunning)
+      {
+         Z80_Execute(toRun);
+      }
+      sndCycles -= (toRun << 1);
+   }
 #else
    int		elapsed;
    while(sndCycles > 0)

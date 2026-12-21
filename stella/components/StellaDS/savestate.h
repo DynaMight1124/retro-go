@@ -6,7 +6,7 @@
 #include "Console.hxx"
 
 extern void dsSaveStateHandler(void);
-extern void SaveState(const char *filename);
-extern void LoadState(const char *filename);
+extern bool SaveState(const char *filename);
+extern bool LoadState(const char *filename);
 
 #endif

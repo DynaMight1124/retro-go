@@ -78,6 +78,7 @@ void z80_start() {
     reset_once=0;
     bus_ack=0;
     zclk=0;
+    Z80_BANK = 0;
 }
 
 void z80_pulse_reset() {
@@ -130,7 +131,7 @@ void z80_write_ctrl(unsigned int address, unsigned int value) {
     z80_log(__FUNCTION__,"BUSREQ = %d, current=%d", value,bus_ack);
 
     // Bus request. Z80 bus on hold.
-    if (value) {
+    if (value & 1) {
       bus_ack = 1;
 
 
@@ -143,15 +144,24 @@ void z80_write_ctrl(unsigned int address, unsigned int value) {
   {
     z80_log(__FUNCTION__,"RESET = %d, current=%d", value,reset);
   
-    if (value == 0) {
+    if (!(value & 1)) {
       reset = 1;
     } else {
-
-      z80_pulse_reset();
+      if (reset)
+        z80_pulse_reset();
       reset = 0;
       reset_once = 1;
     }
   }
+}
+
+unsigned int z80_read_busack_word(void) {
+  z80_sync();
+  unsigned int pc = m68k_get_reg(M68K_REG_PC);
+  unsigned int data = m68k_read_disassembler_16(pc);
+  if (bus_ack == 1 && reset == 0)
+    return data & 0xFEFFu;
+  return data | 0x0100u;
 }
 
 unsigned int z80_read_ctrl(unsigned int address) {
@@ -159,9 +169,14 @@ unsigned int z80_read_ctrl(unsigned int address) {
   z80_sync();
 
   if (address == 0x1100) {
-
-    z80_log(__FUNCTION__,"RUNNING = %d ", bus_ack ? 0 : 1);
-    return bus_ack == 1 ? 0 : 1;
+    unsigned int pc = m68k_get_reg(M68K_REG_PC);
+    unsigned int data = m68k_read_memory_8(pc);
+    if (bus_ack == 1 && reset == 0)
+      data &= 0xFEu;
+    else
+      data |= 0x01u;
+    z80_log(__FUNCTION__,"RUNNING = %d ", data);
+    return data;
 
   } else if (address == 0x1101) {
     return 0x00;
@@ -218,8 +233,7 @@ unsigned int zbankreg_mem_r8(unsigned int address)
 }
 
 static inline void zbankreg_mem_w8(unsigned int value) {
-  Z80_BANK >>= 1;
-  Z80_BANK |= (value & 1) << 8;
+  Z80_BANK = ((Z80_BANK >> 1) | ((value & 1) << 8)) & 0x1FF;
   z80_log(__FUNCTION__,"Z80 bank points to: %06x", Z80_BANK << 15);
   return;
 }

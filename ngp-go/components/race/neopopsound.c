@@ -31,8 +31,28 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef ESP_PLATFORM
+#include <esp_attr.h>
+#define SOUND_HOT_ATTR IRAM_ATTR
+#else
+#define SOUND_HOT_ATTR
+#endif
 
 #include "neopopsound.h"
+
+/* Lock-free SPSC queue for Core 0 -> Core 1 PSG register writes.
+ * Avoids spinlock stalls on Core 0 during Core 1 audio synthesis. */
+#define PSG_WRITE_QUEUE_SIZE 256
+#define PSG_WRITE_QUEUE_MASK (PSG_WRITE_QUEUE_SIZE - 1)
+typedef struct {
+    _u8 is_noise;
+    _u8 data;
+} psg_write_event_t;
+static psg_write_event_t s_psg_queue[PSG_WRITE_QUEUE_SIZE];
+static volatile unsigned int s_psg_q_read = 0;
+static volatile unsigned int s_psg_q_write = 0;
+static int s_sound_sample_rate = 44100;
+static int s_dac_accum = 0;
 
 /* ============================================================================= */
 
@@ -42,13 +62,13 @@ int *fixsoundmahjong;
 
 /* ==== DAC */
 #define DAC_BUFFERSIZE		(4 * 1024)
+#define DAC_BUFFERMASK		(DAC_BUFFERSIZE - 1)
 
 static _u16* dacBufferL = NULL;
 
-// Compteurs / index
-static int dacLBufferRead  = 0;
-static int dacLBufferWrite = 0;
-static int dacLBufferCount = 0;
+// Lock-free SPSC ring indices (written by Core 0, read by Core 1)
+static volatile int dacLBufferRead  = 0;
+static volatile int dacLBufferWrite = 0;
 
 /* ============================================================================= */
 
@@ -105,56 +125,56 @@ void audio_dac_init(void)
 
     dacLBufferRead  = 0;
     dacLBufferWrite = 0;
-    dacLBufferCount = 0;
+    s_dac_accum     = 0;
     if (dacBufferL)
         memset(dacBufferL, 0, DAC_BUFFERSIZE * sizeof(_u16));
 }
 
-static _u16 sample_chip_tone(void)
+static inline _u16 sample_chip_tone(void)
 {
    SoundChip *chip = toneChip;
    int i;
-   int vol[3];
-   unsigned int out;
+   unsigned int out = 0;
 
    if (!chip)
       return 0;
 
-   /* vol[] keeps track of how long each square wave stays */
-   /* in the 1 position during the sample period. */
-   vol[0] = vol[1] = vol[2] = /*vol[3] = */ 0;
-
    for (i = 0; i < 3; i++)
    {
-      if (chip->Output[i]) vol[i] += chip->Count[i];
+      const _u32 volume = chip->Volume[i];
+      if (!volume)
+         continue;
+
+      int vol = 0;
+      const int period = chip->Period[i];
+      if (chip->Output[i]) vol += chip->Count[i];
       chip->Count[i] -= STEP;
 
-      /* Period[i] is the half period of the square wave. Here, in each */
-      /* loop I add Period[i] twice, so that at the end of the loop the */
-      /* square wave is in the same status (0 or 1) it was at the start. */
-      /* vol[i] is also incremented by Period[i], since the wave has been 1 */
-      /* exactly half of the time, regardless of the initial position. */
-      /* If we exit the loop in the middle, Output[i] has to be inverted */
-      /* and vol[i] incremented only if the exit status of the square */
-      /* wave is 1. */
-
-      while (chip->Count[i] <= 0)
+      if (chip->Count[i] <= 0)
       {
-         chip->Count[i] += chip->Period[i];
-         if (chip->Count[i] > 0)
+         const int period2 = period << 1;
+         if (period2 > 0 && -chip->Count[i] >= (period2 << 2))
          {
-            chip->Output[i] ^= 1;
-            if (chip->Output[i]) vol[i] += chip->Period[i];
-            break;
+            const int skip = (-chip->Count[i]) / period2;
+            chip->Count[i] += skip * period2;
+            vol += skip * period;
          }
-         chip->Count[i] += chip->Period[i];
-         vol[i] += chip->Period[i];
+         while (chip->Count[i] <= 0)
+         {
+            chip->Count[i] += period;
+            if (chip->Count[i] > 0)
+            {
+               chip->Output[i] ^= 1;
+               if (chip->Output[i]) vol += period;
+               break;
+            }
+            chip->Count[i] += period;
+            vol += period;
+         }
       }
-      if (chip->Output[i]) vol[i] -= chip->Count[i];
+      if (chip->Output[i]) vol -= chip->Count[i];
+      out += (unsigned int)vol * volume;
    }
-
-   out = vol[0] * chip->Volume[0] + vol[1] * chip->Volume[1] +
-      vol[2] * chip->Volume[2];
 
    if (out > MAX_OUTPUT_STEP)
       out = MAX_OUTPUT_STEP;
@@ -164,19 +184,18 @@ static _u16 sample_chip_tone(void)
 
 /* ============================================================================= */
 
-static _u16 sample_chip_noise(void)
+static inline _u16 sample_chip_noise(void)
 {
    SoundChip *chip = noiseChip;
    int vol3 = 0;
    unsigned int out;
    int left;
 
-   if (!chip)
+   if (!chip || !chip->Volume[3])
       return 0;
 
    /* vol[] keeps track of how long each square wave stays */
    /* in the 1 position during the sample period. */
-   if (chip->Volume[3])
    {
       left = STEP;
       do
@@ -202,7 +221,7 @@ static _u16 sample_chip_noise(void)
          left -= nextevent;
       } while (left > 0);
    }
-   out = vol3 * chip->Volume[3];
+   out = (unsigned int)vol3 * chip->Volume[3];
 
    if (out > MAX_OUTPUT_STEP)
       out = MAX_OUTPUT_STEP;
@@ -212,7 +231,22 @@ static _u16 sample_chip_noise(void)
 
 /* ============================================================================= */
 
-void sound_update(_u16* chip_buffer, int length_bytes)
+static void apply_sound_chip_write(SoundChip* chip, _u8 data);
+
+void sound_flush_writes(void)
+{
+   unsigned int r = s_psg_q_read;
+   const unsigned int w = s_psg_q_write;
+   while (r != w)
+   {
+      const psg_write_event_t ev = s_psg_queue[r];
+      r = (r + 1) & PSG_WRITE_QUEUE_MASK;
+      apply_sound_chip_write(ev.is_noise ? noiseChip : toneChip, ev.data);
+   }
+   s_psg_q_read = r;
+}
+
+void SOUND_HOT_ATTR sound_update(_u16* chip_buffer, int length_bytes)
 {
    if (!toneChip || !noiseChip)
    {
@@ -220,20 +254,35 @@ void sound_update(_u16* chip_buffer, int length_bytes)
       return;
    }
 
-   length_bytes >>= 1; /* turn it into words */
-   while (length_bytes)
+   sound_flush_writes();
+
+   int samples = length_bytes >> 1; /* turn it into words */
+   while (samples-- > 0)
    {
       /* Mix a mono track out of: (Tone + Noise) >> 1
        * Write it to the sound buffer */
       *(chip_buffer++) = (sample_chip_tone() + sample_chip_noise()) >> 1;
-
-      length_bytes--;
    }
 }
 
 /* ============================================================================= */
 
 void WriteSoundChip(SoundChip* chip, _u8 data)
+{
+   if (!chip)
+      return;
+
+   const unsigned int w = s_psg_q_write;
+   const unsigned int next_w = (w + 1) & PSG_WRITE_QUEUE_MASK;
+   if (next_w == s_psg_q_read)
+      return; /* queue full, drop oldest/newest safely without blocking Core 0 */
+
+   s_psg_queue[w].is_noise = (chip == noiseChip) ? 1 : 0;
+   s_psg_queue[w].data = data;
+   s_psg_q_write = next_w;
+}
+
+static void apply_sound_chip_write(SoundChip* chip, _u8 data)
 {
 	if (!chip)
 		return;
@@ -353,42 +402,37 @@ void WriteSoundChip(SoundChip* chip, _u8 data)
 void dac_writeL(unsigned char data)
 {
    unsigned i;
-   static int conv=5;
+   unsigned conv;
 
-   /* pretend that conv=5.5 (44100/8000) conversion factor */
+   /* Scale 8 kHz DAC writes to the active output sample rate
+    * (e.g. 22050/8000 = 2.756, 44100/8000 = 5.5125). */
+   s_dac_accum += s_sound_sample_rate;
+   conv = (unsigned)(s_dac_accum / 8000);
+   s_dac_accum %= 8000;
 
-   if(conv==5)
-      conv=6;
-	else
-	{
-	      conv=5;
+   /* Arregla el sonido del Super Real Mahjong */
+   if (fixsoundmahjong && *fixsoundmahjong > 500 && conv > 2)
+      conv = (conv + 1) >> 1;
 
-	      /* Arregla el sonido del Super Real Mahjong */
-	      if (fixsoundmahjong && *fixsoundmahjong > 500)
-	         conv=3;
-	   }
+   if (!dacBufferL)
+      return;
 
-
-	   if (!dacBufferL)
-	      return;
-
+	   int w = dacLBufferWrite;
+	   const int r = dacLBufferRead;
+	   const _u16 sample = (_u16)((data - 0x80) << 8);
 	   for(i=0;i<conv;i++)
 	   {
-      /* Write to buffer */
-      dacBufferL[dacLBufferWrite++] = (data-0x80)<<8;
-
-      if (dacLBufferWrite == DAC_BUFFERSIZE)
-         dacLBufferWrite = 0;
-
-      /* Overflow? */
-      dacLBufferCount++;
-      if (dacLBufferCount == DAC_BUFFERSIZE)
-         dacLBufferCount = 0;
-   }
+	      int next_w = (w + 1) & DAC_BUFFERMASK;
+	      if (next_w == r)
+	         break;
+	      dacBufferL[w] = sample;
+	      w = next_w;
+	   }
+	   dacLBufferWrite = w;
 
 }
  
-void dac_update(_u16* dac_buffer, int length_bytes)
+void SOUND_HOT_ATTR dac_update(_u16* dac_buffer, int length_bytes)
 {
 	if (!dacBufferL)
 	{
@@ -396,23 +440,22 @@ void dac_update(_u16* dac_buffer, int length_bytes)
 		return;
 	}
 
-	while (length_bytes > 1)
+	int r = dacLBufferRead;
+	const int w = dacLBufferWrite;
+	int samples = length_bytes >> 1;
+	while (samples-- > 0)
 	{
-		/* Copy then clear DAC data */
-		*(dac_buffer++) |= dacBufferL[dacLBufferRead];
-		dacBufferL[dacLBufferRead] = 0;  /* silence? */
-
-		length_bytes -= 2;	/* 1 byte = 8 bits */
-
-		if (dacLBufferCount > 0)
+		if (r != w)
 		{
-			dacLBufferCount--;
-
-			/* Advance the DAC read */
-			if (++dacLBufferRead == DAC_BUFFERSIZE)
-				dacLBufferRead = 0;
+			*(dac_buffer++) = dacBufferL[r];
+			r = (r + 1) & DAC_BUFFERMASK;
+		}
+		else
+		{
+			*(dac_buffer++) = 0;
 		}
 	}
+	dacLBufferRead = r;
 }
 
 /*============================================================================= */
@@ -425,6 +468,11 @@ void sound_init(int SampleRate)
 
 	if (!sound_allocate_state())
 		return;
+
+	s_sound_sample_rate = SampleRate > 0 ? SampleRate : 44100;
+	s_psg_q_read = 0;
+	s_psg_q_write = 0;
+	s_dac_accum = 0;
 
 	/* the base clock for the tone generators is the chip clock divided by 16; */
 	/* for the noise generator, it is clock / 256. */
@@ -476,7 +524,6 @@ void sound_init(int SampleRate)
 			dacBufferL[i] = 0;
 	}
 
-	dacLBufferCount = 0;
 	dacLBufferRead  = 0;
 	dacLBufferWrite = 0;
 }

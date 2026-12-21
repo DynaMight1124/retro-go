@@ -78,6 +78,10 @@ void graphics_paint(unsigned char render);
 void graphicsSetDarkFilterLevel(unsigned filterLevel);
 /* new renderer (NeoGeo Pocket (Color)) */
 void myGraphicsBlitLine(unsigned char render);
+void graphics_start_task(void);
+void graphics_stop_task(void);
+void graphics_sync_frame(void);
+void graphics_sync_surface_palette(uint16_t *dst_palette, uint32_t *dst_ver);
 
 /*
  * adventure vision stuff
@@ -85,11 +89,12 @@ void myGraphicsBlitLine(unsigned char render);
 
 extern uint16_t* totalpalette;
 extern uint16_t *palettes;
+extern unsigned char ngp_palette_dirty;
 #ifdef  NGP_USE_THREADED_COLORMAPPING
 // disables output color conversion from the emulator itself, providing bgr444 native output
 #define NGPC_TO_SDL16(col) (col & 0x0FFF)
 #else
-#define NGPC_TO_SDL16(col) totalpalette[col & 0x0FFF]
+#define NGPC_TO_SDL16(col) totalpalette[(col) & 0x0FFF]
 #endif
 
 #define setColPaletteEntry(addr, data) palettes[(addr)] = NGPC_TO_SDL16(data)

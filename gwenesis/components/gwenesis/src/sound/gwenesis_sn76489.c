@@ -57,17 +57,26 @@
 //   0                             /*  OFF  */
 // };
 
-#define PSG_MAX_VOLUME_MAX 3100
-#define PSG_MAX_VOLUME_2dB (int)(PSG_MAX_VOLUME_MAX*0.794328234)
-#define PSG_MAX_VOLUME_4dB (int)(PSG_MAX_VOLUME_MAX*0.630957344)
+#define PSG_MAX_VOLUME 3100
 
 static const int PSGVolumeValues[16] = {
-	PSG_MAX_VOLUME_MAX   ,PSG_MAX_VOLUME_2dB   ,PSG_MAX_VOLUME_4dB,
-    PSG_MAX_VOLUME_MAX/2 ,PSG_MAX_VOLUME_2dB/2 ,PSG_MAX_VOLUME_4dB/2,
-    PSG_MAX_VOLUME_MAX/4 ,PSG_MAX_VOLUME_2dB/4 ,PSG_MAX_VOLUME_4dB/4,
-    PSG_MAX_VOLUME_MAX/8 ,PSG_MAX_VOLUME_2dB/8 ,PSG_MAX_VOLUME_4dB/8,
-    PSG_MAX_VOLUME_MAX/16,PSG_MAX_VOLUME_2dB/16,PSG_MAX_VOLUME_4dB/16,
-    0};
+  PSG_MAX_VOLUME,                          /*  0: MAX    */
+  (int)(PSG_MAX_VOLUME * 0.794328234),     /*  1: -2dB   */
+  (int)(PSG_MAX_VOLUME * 0.630957344),     /*  2: -4dB   */
+  (int)(PSG_MAX_VOLUME * 0.501187233),     /*  3: -6dB   */
+  (int)(PSG_MAX_VOLUME * 0.398107170),     /*  4: -8dB   */
+  (int)(PSG_MAX_VOLUME * 0.316227766),     /*  5: -10dB  */
+  (int)(PSG_MAX_VOLUME * 0.251188643),     /*  6: -12dB  */
+  (int)(PSG_MAX_VOLUME * 0.199526231),     /*  7: -14dB  */
+  (int)(PSG_MAX_VOLUME * 0.158489319),     /*  8: -16dB  */
+  (int)(PSG_MAX_VOLUME * 0.125892541),     /*  9: -18dB  */
+  (int)(PSG_MAX_VOLUME * 0.1),             /* 10: -20dB  */
+  (int)(PSG_MAX_VOLUME * 0.079432823),     /* 11: -22dB  */
+  (int)(PSG_MAX_VOLUME * 0.063095734),     /* 12: -24dB  */
+  (int)(PSG_MAX_VOLUME * 0.050118723),     /* 13: -26dB  */
+  (int)(PSG_MAX_VOLUME * 0.039810717),     /* 14: -28dB  */
+  0                                        /* 15: OFF    */
+};
 
 static SN76489_Context gwenesis_SN76489;
 
@@ -160,14 +169,13 @@ static inline void gwenesis_SN76489_Update(INT16 *buffer, int length)
         for (i=0;i<=2;++i)
             gwenesis_SN76489.ToneFreqVals[i]-=gwenesis_SN76489.NumClocksForSample;
 
-        /* Noise channel: match to tone2 or decrement its counter */
-        if (gwenesis_SN76489.NoiseFreq==0x80) gwenesis_SN76489.ToneFreqVals[3]=gwenesis_SN76489.ToneFreqVals[2];
-        else gwenesis_SN76489.ToneFreqVals[3]-=gwenesis_SN76489.NumClocksForSample;
+        gwenesis_SN76489.ToneFreqVals[3]-=gwenesis_SN76489.NumClocksForSample;
 
         /* Tone channels: */
         for (i=0;i<=2;++i) {
             if (gwenesis_SN76489.ToneFreqVals[i]<=0) {   /* If it gets below 0... */
-                if (gwenesis_SN76489.Registers[i*2]>PSG_CUTOFF) {
+                int reg = gwenesis_SN76489.Registers[i*2];
+                if (reg>PSG_CUTOFF) {
                     /* Calculate how much of the sample is + and how much is - */
                     /* Go to floating point and include the clock fraction for extreme accuracy :D */
                     /* Store as long int, maybe it's faster? I'm not very good at this */
@@ -177,28 +185,25 @@ static inline void gwenesis_SN76489_Update(INT16 *buffer, int length)
                     gwenesis_SN76489.ToneFreqPos[i]=1;   /* stuck value */
                     gwenesis_SN76489.IntermediatePos[i]=LONG_MIN;
                 }
-                gwenesis_SN76489.ToneFreqVals[i]+=gwenesis_SN76489.Registers[i*2]*(gwenesis_SN76489.NumClocksForSample/gwenesis_SN76489.Registers[i*2]+1);
+                if (reg <= 0) reg = 1;
+                gwenesis_SN76489.ToneFreqVals[i]+=reg*(gwenesis_SN76489.NumClocksForSample/reg+1);
             } else gwenesis_SN76489.IntermediatePos[i]=LONG_MIN;
         }
 
-        /* Noise channel */
-        if (gwenesis_SN76489.ToneFreqVals[3]<=0) {   /* If it gets below 0... */
-            gwenesis_SN76489.ToneFreqPos[3]=-gwenesis_SN76489.ToneFreqPos[3]; /* Flip the flip-flop */
-            if (gwenesis_SN76489.NoiseFreq!=0x80)            /* If not matching tone2, decrement counter */
-                gwenesis_SN76489.ToneFreqVals[3]+=gwenesis_SN76489.NoiseFreq*(gwenesis_SN76489.NumClocksForSample/gwenesis_SN76489.NoiseFreq+1);
-            if (gwenesis_SN76489.ToneFreqPos[3]==1) {    /* Only once per cycle... */
-                int Feedback;
-                if (gwenesis_SN76489.Registers[6]&0x4) { /* White noise */
-                    /* Calculate parity of fed-back bits for feedback */
-
-                        /* If two bits fed back, I can do Feedback=(nsr & fb) && (nsr & fb ^ fb) */
-                        /* since that's (one or more bits set) && (not all bits set) */
-                        Feedback=((gwenesis_SN76489.NoiseShiftRegister&gwenesis_SN76489.WhiteNoiseFeedback) && ((gwenesis_SN76489.NoiseShiftRegister&gwenesis_SN76489.WhiteNoiseFeedback)^gwenesis_SN76489.WhiteNoiseFeedback));
-
-                } else      /* Periodic noise */
-                    Feedback=gwenesis_SN76489.NoiseShiftRegister&1;
-
-                gwenesis_SN76489.NoiseShiftRegister=(gwenesis_SN76489.NoiseShiftRegister>>1) | (Feedback<<15);
+        /* Noise channel, at its own frequency or at tone2's. */
+        {
+            int noise_step = (gwenesis_SN76489.NoiseFreq != 0x80) ? gwenesis_SN76489.NoiseFreq : gwenesis_SN76489.Registers[4];
+            if (noise_step <= 0) noise_step = 1;
+            while (gwenesis_SN76489.ToneFreqVals[3] <= 0) {
+                gwenesis_SN76489.ToneFreqVals[3] += noise_step;
+                gwenesis_SN76489.ToneFreqPos[3] = -gwenesis_SN76489.ToneFreqPos[3]; /* Flip the flip-flop */
+                if (gwenesis_SN76489.ToneFreqPos[3] == 1) {    /* Only once per cycle... */
+                    int Feedback = gwenesis_SN76489.NoiseShiftRegister;
+                    /* white noise feeds back parity of bits 0 and 3, periodic noise bit 0 */
+                    if (gwenesis_SN76489.Registers[6] & 0x4)
+                        Feedback ^= Feedback >> 3;
+                    gwenesis_SN76489.NoiseShiftRegister = (gwenesis_SN76489.NoiseShiftRegister >> 1) | ((Feedback & 1) << 15);
+                }
             }
         }
     }
@@ -218,40 +223,51 @@ if ( sn76489_clock >= target) return;
     sn76489_index = sn76489_prev_index;
   }
 }
+extern int gwenesis_audio_queue_write(int target, unsigned int addr, unsigned int val);
+
+void gwenesis_SN76489_WriteDirect(int data)
+{
+  int reg, val;
+  if (data & 0x80) {
+    /* Latch/data byte  %1 cc t dddd */
+    reg = ((data >> 4) & 0x07);
+    gwenesis_SN76489.LatchedRegister = reg;
+    val = (gwenesis_SN76489.Registers[reg] & 0x3f0) | (data & 0xf);
+  } else {
+    /* Data byte        %0 - dddddd */
+    reg = gwenesis_SN76489.LatchedRegister;
+    if (!(reg % 2) && (reg < 5))
+      val = (gwenesis_SN76489.Registers[reg] & 0x00f) | ((data & 0x3f) << 4);
+    else
+      val = data & 0x0f;
+  }
+  switch (reg) {
+    case 0:
+    case 2:
+    case 4: /* Tone channels */
+      if (val == 0) val = 1; /* Zero frequency changed to 1 to avoid div/0 */
+      gwenesis_SN76489.Registers[reg] = val;
+      break;
+    case 6: /* Noise */
+      gwenesis_SN76489.Registers[reg] = val;
+      gwenesis_SN76489.NoiseShiftRegister = NoiseInitialState;   /* reset shift register */
+      gwenesis_SN76489.NoiseFreq = 0x10 << (val & 0x3);          /* set noise signal generator frequency */
+      break;
+    default:
+      gwenesis_SN76489.Registers[reg] = val;
+      break;
+  }
+}
+
 void gwenesis_SN76489_Write(int data, int target)
 {
+  if (gwenesis_audio_queue_write(target, 0xFFFF, data))
+    return;
+
   if (GWENESIS_AUDIO_ACCURATE == 1)
     gwenesis_SN76489_run(target);
 
-  if (data & 0x80) {
-    /* Latch/data byte  %1 cc t dddd */
-    gwenesis_SN76489.LatchedRegister = ((data >> 4) & 0x07);
-    gwenesis_SN76489.Registers[gwenesis_SN76489.LatchedRegister] =
-        (gwenesis_SN76489.Registers[gwenesis_SN76489.LatchedRegister] &
-         0x3f0)         /* zero low 4 bits */
-        | (data & 0xf); /* and replace with data */
-	} else {
-        /* Data byte        %0 - dddddd */
-        if (!(gwenesis_SN76489.LatchedRegister%2)&&(gwenesis_SN76489.LatchedRegister<5))
-            /* Tone register */
-            gwenesis_SN76489.Registers[gwenesis_SN76489.LatchedRegister]=
-                (gwenesis_SN76489.Registers[gwenesis_SN76489.LatchedRegister] & 0x00f)    /* zero high 6 bits */
-                | ((data&0x3f)<<4);                     /* and replace with data */
-		else
-            /* Other register */
-            gwenesis_SN76489.Registers[gwenesis_SN76489.LatchedRegister]=data&0x0f;       /* Replace with data */
-    }
-    switch (gwenesis_SN76489.LatchedRegister) {
-	case 0:
-	case 2:
-    case 4: /* Tone channels */
-        if (gwenesis_SN76489.Registers[gwenesis_SN76489.LatchedRegister]==0) gwenesis_SN76489.Registers[gwenesis_SN76489.LatchedRegister]=1;    /* Zero frequency changed to 1 to avoid div/0 */
-		break;
-    case 6: /* Noise */
-        gwenesis_SN76489.NoiseShiftRegister=NoiseInitialState;   /* reset shift register */
-        gwenesis_SN76489.NoiseFreq=0x10<<(gwenesis_SN76489.Registers[6]&0x3);     /* set noise signal generator frequency */
-		break;
-    }
+  gwenesis_SN76489_WriteDirect(data);
 }
 
 void gwenesis_sn76489_save_state() {
