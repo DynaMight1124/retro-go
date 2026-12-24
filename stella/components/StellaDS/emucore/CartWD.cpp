@@ -52,7 +52,11 @@ const uInt8 ourBankOrg[16][4] =
   { 6, 0, 5, 1 }   // Bank 7, 15  1 1 - - - 1 1 -
 };
 
+#ifdef ESP_PLATFORM
+#include <rg_system.h>
+#else
 static uInt8 tmpSlice[1024];
+#endif
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 CartridgeWD::CartridgeWD(const uInt8* image, uInt32 size)
     : mySize(size)
@@ -65,9 +69,15 @@ CartridgeWD::CartridgeWD(const uInt8* image, uInt32 size)
     if(size == 8195)
     {
         // swap banks 2 & 3 of bad dump and correct size
+#ifdef ESP_PLATFORM
+        uInt8 *tmpSlice = (uInt8 *)rg_alloc(1024, MEM_SLOW);
+#endif
         memcpy((char *)tmpSlice,          (char *)(image + 2048), 1024);
         memcpy((char *)(image+2048),      (char *)(image + 3072), 1024);
         memcpy((char *)(image+3072),      (char *)tmpSlice,       1024);
+#ifdef ESP_PLATFORM
+        free(tmpSlice);
+#endif
         size = 8192;
     }
         

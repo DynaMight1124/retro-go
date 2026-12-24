@@ -67,7 +67,12 @@ static uInt16 myDatastreamBase          = 0x00a0;
 static uInt16 myDatastreamIncrementBase = 0x0128;
 
 // Pointer to the 32K program ROM image of the cartridge
+#ifdef ESP_PLATFORM
+#include <rg_system.h>
+extern uInt8 *myARM6502;
+#else
 extern uInt8 myARM6502[];
+#endif
 extern uInt8 *myDPCptr;
 extern Int32 myDPCPCycles;
 
@@ -224,6 +229,10 @@ CartridgeCDF::CartridgeCDF(const uInt8* image, uInt32 size)
     
   // Pointer to the program ROM (28K @ 4K or 2K offset)
   myDPCptr = (uInt8 *)image + (isCDFJPlus ? MEM_2KB : MEM_4KB);
+#ifdef ESP_PLATFORM
+  if (!myARM6502)
+    myARM6502 = (uInt8 *)rg_alloc(MEM_32KB, MEM_SLOW);
+#endif
   memset(myARM6502, 0xFF, MEM_32KB);
   memcpy(myARM6502, myDPCptr, MEM_28KB); // For the 6502, we only need to copy 28K max
  

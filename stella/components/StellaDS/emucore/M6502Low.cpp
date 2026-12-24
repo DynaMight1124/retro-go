@@ -272,6 +272,9 @@ inline void poke_4K(uInt16 address, uInt8 value)
 
 void M6502Low::execute_4K(void)
 {
+#ifdef ESP_PLATFORM
+    execute();
+#else
     // Clear all of the execution status bits
     volatile int executionStatus=0;
     stack_executionStatus = (volatile int*)&executionStatus;
@@ -305,6 +308,7 @@ void M6502Low::execute_4K(void)
       }
     }
     gPC = PC;
+#endif
 }
 
 // -------------------------------------------------------------------------------
@@ -363,6 +367,9 @@ inline void poke_F8(uInt16 address, uInt8 value)
 
 void M6502Low::execute_F8(void)
 {
+#ifdef ESP_PLATFORM
+    execute();
+#else
     uInt16 operandAddress;
     uInt32 PC = gPC;  // Move PC local so compiler can optimize/registerize
 
@@ -398,11 +405,15 @@ void M6502Low::execute_F8(void)
       }
     }
     gPC = PC;
+#endif
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 void M6502Low::execute_F8SC(void)
 {
+#ifdef ESP_PLATFORM
+    execute();
+#else
     uInt16 operandAddress;
     uInt32 PC = gPC;  // Move PC local so compiler can optimize/registerize
 
@@ -433,6 +444,7 @@ void M6502Low::execute_F8SC(void)
       }
     }
     gPC = PC;
+#endif
 }
 
 // -------------------------------------------------------------------------------
@@ -505,6 +517,9 @@ inline void poke_F6(uInt16 address, uInt8 value)
 
 void M6502Low::execute_F6(void)
 {
+#ifdef ESP_PLATFORM
+    execute();
+#else
     uInt16 operandAddress;
     uInt8 operand;
     uInt32 PC = gPC;  // Move PC local so compiler can optimize/registerize
@@ -547,6 +562,7 @@ void M6502Low::execute_F6(void)
       }
     }
     gPC = PC;
+#endif
 }
 
 
@@ -554,6 +570,9 @@ void M6502Low::execute_F6(void)
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 void M6502Low::execute_F6SC(void)
 {
+#ifdef ESP_PLATFORM
+    execute();
+#else
     uInt16 operandAddress;
     uInt32 PC = gPC;  // Move PC local so compiler can optimize/registerize
 
@@ -591,6 +610,7 @@ void M6502Low::execute_F6SC(void)
       }
     }
     gPC = PC;
+#endif
 }
 
 // -------------------------------------------------------------------------------
@@ -668,6 +688,9 @@ inline void poke_F4(uInt16 address, uInt8 value)
 
 void M6502Low::execute_F4(void)
 {
+#ifdef ESP_PLATFORM
+    execute();
+#else
     uInt16 operandAddress;
     uInt32 PC = gPC;  // Move PC local so compiler can optimize/registerize
 
@@ -710,6 +733,7 @@ void M6502Low::execute_F4(void)
       }
     }
     gPC = PC;
+#endif
 }
 
 // ==============================================================================
@@ -914,7 +938,11 @@ void M6502Low::execute_AR(void)
 // --------------------------------------------------------
 // Special DPC+ Driver to help speed up the fast fetching!
 // --------------------------------------------------------
+#ifdef ESP_PLATFORM
+extern uInt8 *myARM6502;
+#else
 extern uInt8 myARM6502[];
+#endif
 extern CartridgeDPCPlus *myCartDPCP;
 extern uInt8 *myDisplayImageDPCP;
 extern uInt8 *myDPCptr;

@@ -542,7 +542,7 @@ extern "C" void app_main(void)
             target_fps, myCartInfo.displayNumScalines, myCartInfo.controllerType, myCartInfo.frame_mode);
 
     // Max output frames per tick: PAL = 314 * 2 = 628 stereo frames at 31400 Hz
-    static rg_audio_frame_t audio_frames[640];
+    rg_audio_frame_t *audio_frames = (rg_audio_frame_t *)rg_alloc(640 * sizeof(rg_audio_frame_t), MEM_FAST);
     int sample_accum = 0;
     int skipFrames = 0;
     uint32_t prev_joy = 0xFFFFFFFF;

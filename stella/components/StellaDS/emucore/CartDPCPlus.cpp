@@ -54,7 +54,12 @@ uInt32 myBottoms[8] ;
 
 extern uInt32 myCounters[8];
 
+#ifdef ESP_PLATFORM
+#include <rg_system.h>
+uInt8 *myARM6502 = NULL;
+#else
 uInt8 myARM6502[MEM_32KB] __attribute__ ((aligned (0x1000)));
+#endif
 
 uInt8 *myDPCptr ;
 
@@ -95,7 +100,11 @@ CartridgeDPCPlus::CartridgeDPCPlus(const uInt8* image, uInt32 size)
       
   // Pointer to the program ROM (24K @ 0 byte offset)
   myProgramImage = (uInt8 *)image + MEM_3KB;
-        
+
+#ifdef ESP_PLATFORM
+  if (!myARM6502)
+    myARM6502 = (uInt8 *)rg_alloc(MEM_32KB, MEM_SLOW);
+#endif
   memcpy(myARM6502, myProgramImage, MEM_24KB);  // We copy up to 24K of the ROM to the 6502 accessible area
 
   memset(fast_cart_buffer, 0, 8192);

@@ -2290,7 +2290,7 @@ Cartridge* Cartridge::create(const uInt8* image, uInt32 size)
 {
   if (cart_buffer == NULL)   cart_buffer = (uInt8 *)rg_alloc(MAX_CART_FILE_SIZE, MEM_SLOW);
   if (xl_ram_buffer == NULL) xl_ram_buffer = (uInt8 *)rg_alloc(32768, MEM_SLOW);
-  if (fast_cart_buffer == NULL) fast_cart_buffer = (uInt8 *)rg_alloc(8 * 1024, MEM_SLOW);
+  if (fast_cart_buffer == NULL) fast_cart_buffer = (uInt8 *)rg_alloc(8 * 1024, MEM_FAST);
 
   Cartridge* cartridge = 0;
 

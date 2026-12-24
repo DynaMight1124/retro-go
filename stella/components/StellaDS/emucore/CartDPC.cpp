@@ -26,7 +26,12 @@
 #include "System.hxx"
 
 // The 2K display ROM image of the cartridge
+#ifdef ESP_PLATFORM
+#include <rg_system.h>
+uInt8 *myDisplayImage = NULL;
+#else
 uInt8 myDisplayImage[2048];
+#endif
 
 // The flag registers for the data fetchers
 uInt8 myFlags[8];
@@ -60,6 +65,10 @@ CartridgeDPC::CartridgeDPC(const uInt8* image, uInt32 size)
   }
 
   // Copy the display ROM image into my buffer
+#ifdef ESP_PLATFORM
+  if (!myDisplayImage)
+    myDisplayImage = (uInt8 *)rg_alloc(2048, MEM_FAST);
+#endif
   for(addr = 0; addr < 2048; ++addr)
   {
     myDisplayImage[addr] = (uInt16)image[8192+2047 - addr]; // Yes, load it in backwards - it helps with speed when indexing later...
@@ -143,6 +152,19 @@ void CartridgeDPC::install(System& system)
 inline void CartridgeDPC::bank(uInt16 bank)
 { 
     f8_bankbit = (bank ? 0x1FFF : 0x0FFF);
+
+    // Map pure ROM pages (0x1080..0x1F7F) directly for fast 6502 execution;
+    // keep 0x1000..0x107F (DPC registers) and 0x1F80..0x1FFF (bank hotspots) indirect.
+    uInt32 offset = bank ? 0x1000 : 0x0000;
+    uInt16 shift = mySystem->pageShift();
+    uInt32 pageSize = (1u << shift);
+    page_access.directPokeBase = 0;
+    page_access.device = this;
+    for (uInt32 j = 0x1080; j < 0x1F80; j += pageSize)
+    {
+        page_access.directPeekBase = &fast_cart_buffer[offset + (j & 0x0FFF)];
+        mySystem->setPageAccess(j >> shift, page_access);
+    }
 }
 
 #define DPC_MUSIC_PITCH 5966  // 59.66Hz
@@ -191,7 +213,12 @@ void CartridgeDPC::updateMusicModeDataFetchers(uInt32 delta)
 
 uInt8 CartridgeDPC::peek(uInt16 address)
 {
-    return fast_cart_buffer[address & f8_bankbit];  // Will only be called twice at the start of the world
+    uInt16 addrMasked = (address & 0x0FFF);
+    if (addrMasked < 0x0040) return peek_fetch(addrMasked);
+    else if (addrMasked == 0x0FF8) bank(0);
+    else if (addrMasked == 0x0FF9) bank(1);
+
+    return fast_cart_buffer[address & f8_bankbit];
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -291,6 +318,9 @@ uInt8 CartridgeDPC::peek_fetch(uInt16 address)
 void CartridgeDPC::poke(uInt16 address, uInt8 value)
 {
     address = address & 0x0FFF;
+    if (address == 0x0FF8) { bank(0); return; }
+    if (address == 0x0FF9) { bank(1); return; }
+    if (address < 0x0040 || address >= 0x0080) return;
 
     // Get the index of the data fetcher that's being accessed
     uInt32 index = address & 0x07;    
