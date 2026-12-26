@@ -14,7 +14,7 @@ import zlib
 DEFAULT_TARGET = os.getenv("RG_TOOL_TARGET", "gb300-p4")
 DEFAULT_BAUD = os.getenv("RG_TOOL_BAUD", "1152000")
 DEFAULT_PORT = os.getenv("RG_TOOL_PORT", "COM3")
-DEFAULT_APPS = os.getenv("RG_TOOL_APPS", "launcher retro-core prboom-go snes9x gwenesis fmsx gbsp duke3d-go quake-go stella openlara wolf4sdl rott pico8 frodo retro-ports")
+DEFAULT_APPS = os.getenv("RG_TOOL_APPS", "launcher retro-core prboom-go snes9x gwenesis fmsx gbsp duke3d-go quake-go openlara wolf4sdl rott pico8 frodo retro-ports retro-atari")
 PROJECT_NAME = os.getenv("PROJECT_NAME", "Retro-Go")
 PROJECT_ICON = os.getenv("PROJECT_ICON", "assets/icon.raw")
 PROJECT_APPS = {
@@ -29,7 +29,6 @@ PROJECT_APPS = {
   'gbsp':         [0, 16, 851968],
   'duke3d-go':    [0, 16, 917504],
   'quake-go':     [0, 16, 851968],
-  'stella':       [0, 16, 1048576],
   'wolf4sdl':     [0, 16, 655360],
   'openlara':     [0, 16, 1179648],
   'rott':         [0, 16, 917504],
@@ -38,6 +37,7 @@ PROJECT_APPS = {
   'frodo':        [0, 16, 655360],
   'retro-ports':  [0, 16, 851968],
   'vmu-go':       [0, 16, 524288],
+  'retro-atari':  [0, 16, 1245184],
 }
 # PROJECT_APPS = {}
 # for t in glob.glob("*/CMakeLists.txt"):

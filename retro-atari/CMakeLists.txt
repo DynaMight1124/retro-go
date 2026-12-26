@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.5)
+set(COMPONENTS "main retro-go atari800-go prosystem-go stella")
+set(RG_ENABLE_NETWORKING 0)
+include(../base.cmake)
+project(retro-atari)

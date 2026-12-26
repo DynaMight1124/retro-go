@@ -698,7 +698,9 @@ void applications_init(void)
     application("Coleco ColecoVision", "col", "col rom zip", "retro-core", 0);
     application("NEC PC Engine", "pce", "pce zip", "retro-core", 0);
     application("Atari Lynx", "lnx", "lnx zip", "retro-core", 64);
-    application("Atari 2600", "a26", "a26 bin zip", "stella", 0);
+    application("Atari 2600", "a26", "a26 bin zip", "retro-atari", 0);
+    application("Atari 5200", "a52", "a52 bin atr car xex zip", "retro-atari", 0);
+    application("Atari 7800", "a78", "a78 bin zip", "retro-atari", 0);
     application("Neo Geo Pocket Color", "ngp", "ngp ngc zip", "ngp-go", 0);
     application("DOOM", "doom", "wad zip", "prboom-go", 0);
     application("Duke Nukem 3D", "duke3d", "grp zip", "duke3d-go", 0);
