@@ -64,7 +64,7 @@ extern rg_task_t *audio_task_handle;
 extern uint16_t *Render_rgb;
 static inline uint16_t Video_output_color(uint32_t selector)
 {
-    return Render_rgb[selector & ((S16_PALETTE_ENTRIES * 3) - 1)];
+    return Render_rgb[selector & (S16_PALETTE_ENTRIES - 1)];
 }
 uint16_t Render_shadow_color(uint16_t color);
 #else

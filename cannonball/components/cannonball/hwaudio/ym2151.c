@@ -194,7 +194,7 @@ uint32_t       noise_tab[32];       /* 17bit Noise Generator periods */
 */
 #define TL_TAB_LEN (13*2*TL_RES_LEN)
 #if defined(RETRO_GO)
-static signed int *tl_tab = NULL;
+static int16_t *tl_tab = NULL;
 #else
 static signed int tl_tab[TL_TAB_LEN];
 #endif
@@ -203,7 +203,7 @@ static signed int tl_tab[TL_TAB_LEN];
 
 /* sin waveform table in 'decibel' scale */
 #if defined(RETRO_GO)
-static unsigned int *sin_tab = NULL;
+static uint16_t *sin_tab = NULL;
 #else
 static unsigned int sin_tab[SIN_LEN];
 #endif
@@ -497,9 +497,9 @@ void YM_init_tables()
 
 #if defined(RETRO_GO)
     if (!tl_tab)
-        tl_tab = (signed int *)rg_alloc(TL_TAB_LEN * sizeof(signed int), MEM_FAST);
+        tl_tab = (int16_t *)rg_alloc(TL_TAB_LEN * sizeof(int16_t), MEM_FAST);
     if (!sin_tab)
-        sin_tab = (unsigned int *)rg_alloc(SIN_LEN * sizeof(unsigned int), MEM_FAST);
+        sin_tab = (uint16_t *)rg_alloc(SIN_LEN * sizeof(uint16_t), MEM_FAST);
 #endif
 
     for (x=0; x<TL_RES_LEN; x++)
@@ -2106,10 +2106,11 @@ void YM_advance()
 */
 void YM_stream_update()
 {
-    YM_clear_buffer();
     uint32_t i;
     int32_t outl,outr;
     uint32_t length = YM_frame_size;
+    int16_t *out_buf = YM_buffer;
+    const int32_t vol_fp = (int32_t)(YM_volume * 256.0f + 0.5f);
 
 #ifdef USE_MAME_TIMERS
         /* ASG 980324 - handled by real timers now */
@@ -2177,8 +2178,16 @@ void YM_stream_update()
         if (outr > MAXOUT) outr = MAXOUT;
             else if (outr < MINOUT) outr = MINOUT;
         
-        YM_write_buffer(YM_LEFT,  i, (int16_t) (outl * YM_volume));
-        YM_write_buffer(YM_RIGHT, i, (int16_t) (outr * YM_volume));
+        if (vol_fp == 256)
+        {
+            *out_buf++ = (int16_t)outl;
+            *out_buf++ = (int16_t)outr;
+        }
+        else
+        {
+            *out_buf++ = (int16_t)((outl * vol_fp) >> 8);
+            *out_buf++ = (int16_t)((outr * vol_fp) >> 8);
+        }
 
 #ifdef USE_MAME_TIMERS
         /* ASG 980324 - handled by real timers now */

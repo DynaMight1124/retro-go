@@ -1016,6 +1016,8 @@ void OSound_engine_process_chan(uint8_t* chan, uint8_t* pcm)
             return;
         }
     }
+    // Preserve the engine pitch/volume history; FM initialization here resets
+    // instruments and keys repeatedly before the audio worker can synthesize them.
     if (engine_channel & BIT_0) OSound_unk78c7(chan, pcm);
     if (!chan[ch_engines_VOL0]) { OSound_engine_mute_channel(chan, pcm, 1); return; }
     if (chan[ch_engines_VOL0] == chan[ch_engines_VOL1]) chan[ch_engines_FLAGS] |= BIT_1; 

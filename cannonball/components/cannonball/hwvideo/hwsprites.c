@@ -67,9 +67,24 @@ uint32_t *sprites = NULL; // Pointer to decoded sprites (reuses ROM buffer)
 static uint8_t *HWSprites_shadow_mask;
 #endif
     
+// Two halves of RAM
+#ifdef RETRO_GO
+uint16_t *ram = NULL;
+uint16_t *ramBuff = NULL;
+#else
+uint16_t ram[SPRITE_RAM_SIZE];
+uint16_t ramBuff[SPRITE_RAM_SIZE];
+#endif
+
 void HWSprites_Create(void)
 {
     // Memory is allocated by RomLoader and reused here
+#ifdef RETRO_GO
+    if (!ram)
+        ram = rg_alloc(SPRITE_RAM_SIZE * sizeof(uint16_t), MEM_FAST);
+    if (!ramBuff)
+        ramBuff = rg_alloc(SPRITE_RAM_SIZE * sizeof(uint16_t), MEM_FAST);
+#endif
 #if defined(RETRO_GO) && CANNONBALL_DIRECT_RGB565
     if (!HWSprites_shadow_mask)
         HWSprites_shadow_mask = rg_alloc(SHADOW_MASK_STRIDE * S16_HEIGHT, MEM_FAST);
@@ -79,16 +94,18 @@ void HWSprites_Create(void)
 void HWSprites_Destroy(void)
 {
     sprites = NULL;
+#ifdef RETRO_GO
+    if (ram) free(ram);
+    if (ramBuff) free(ramBuff);
+    ram = NULL;
+    ramBuff = NULL;
+#endif
 #if defined(RETRO_GO) && CANNONBALL_DIRECT_RGB565
     if (HWSprites_shadow_mask)
         free(HWSprites_shadow_mask);
     HWSprites_shadow_mask = NULL;
 #endif
 }
-    
-// Two halves of RAM
-uint16_t ram[SPRITE_RAM_SIZE];
-uint16_t ramBuff[SPRITE_RAM_SIZE];
 
 void HWSprites_init(const uint8_t* src_sprites)
 {
@@ -177,6 +194,11 @@ void HWSprites_write(const uint16_t adr, const uint16_t data)
 // Copy back buffer to main ram, ready for blit
 void HWSprites_swap()
 {
+#ifdef RETRO_GO
+    uint16_t *temp = ram;
+    ram = ramBuff;
+    ramBuff = temp;
+#else
     uint16_t i;
     uint16_t *src = (uint16_t *)ram;
     uint16_t *dst = (uint16_t *)ramBuff;
@@ -188,6 +210,7 @@ void HWSprites_swap()
         *src++ = *dst;
         *dst++ = temp;
     }
+#endif
 }
 
 #if defined(RETRO_GO) && CANNONBALL_DIRECT_RGB565
@@ -218,6 +241,15 @@ void HWSprites_swap()
         {                                                                                              \
             pPixel[x] = sprite_palette[pix];                                                           \
         }                                                                                              \
+    }                                                                                                  \
+}
+
+#define HWSprites_draw_pixel_opaque()                                                                  \
+{                                                                                                      \
+    if ((uint32_t)(x - HWSprites_x1) < (uint32_t)(HWSprites_x2 - HWSprites_x1) &&                       \
+        (uint32_t)(pix - 1) < 14U)                                                                     \
+    {                                                                                                  \
+        pPixel[x] = sprite_palette[pix];                                                               \
     }                                                                                                  \
 }
 
@@ -282,14 +314,30 @@ void IRAM_ATTR HWSprites_render_region(const uint8_t priority, int32_t y_min, in
         int32_t height  = (ramBuff[data+5] >> 8) + 1;       
         if (hide != 0 || height == 0) continue;
         
-        int16_t bank    = (ramBuff[data+0] >> 9) & 7;
         int32_t top     = (ramBuff[data+0] & 0x1ff) - 0x100;
+        int32_t ydelta  = ((ramBuff[data+4] & 0x8000) != 0) ? 1 : -1;
+        int32_t ytarget = top + ydelta * height;
+
+        // Early Y-band cull before decoding bank/zoom/palette or stepping rows.
+        // In dual-core split rendering this rejects ~50% of sprites per core.
+        if (!Config_video.hires)
+        {
+            if (ydelta > 0)
+            {
+                if (ytarget <= y_min || top >= y_max) continue;
+            }
+            else
+            {
+                if (top < y_min || ytarget + 1 >= y_max) continue;
+            }
+        }
+
+        int16_t bank    = (ramBuff[data+0] >> 9) & 7;
         uint32_t addr    = ramBuff[data+1];
         int32_t pitch  = ((ramBuff[data+2] >> 1) | ((ramBuff[data+4] & 0x1000) << 3)) >> 8;
         int32_t xpos    =  ramBuff[data+6]; // moved from original structure to accomodate widescreen
         uint8_t shadow  = (ramBuff[data+3] >> 14) & 1;
         int32_t vzoom    = ramBuff[data+3] & 0x7ff;
-        int32_t ydelta = ((ramBuff[data+4] & 0x8000) != 0) ? 1 : -1;
         int32_t flip   = (~ramBuff[data+4] >> 14) & 1;
         int32_t xdelta = ((ramBuff[data+4] & 0x2000) != 0) ? 1 : -1;
         int32_t hzoom    = ramBuff[data+4] & 0x7ff;     
@@ -300,7 +348,7 @@ void IRAM_ATTR HWSprites_render_region(const uint8_t priority, int32_t y_min, in
         // from every opaque sprite pixel in the hottest rendering loop.
         const uint16_t* sprite_palette = &Render_rgb[color];
 #endif
-        int32_t x, y, ytarget, yacc = 0, pix;
+        int32_t x, y, yacc = 0, pix;
             
         // adjust X coordinate
         // note: the threshhold below is a guess. If it is too high, rachero will draw garbage
@@ -318,9 +366,6 @@ void IRAM_ATTR HWSprites_render_region(const uint8_t priority, int32_t y_min, in
         // clamp to a maximum of 8x (not 100% confirmed)
         if (vzoom < 0x40) vzoom = 0x40;
         if (hzoom < 0x40) hzoom = 0x40;
-
-        // loop from top to bottom
-        ytarget = top + ydelta * height;
 
         // Adjust for widescreen mode
         xpos += Config_s16_x_off;
@@ -389,6 +434,52 @@ void IRAM_ATTR HWSprites_render_region(const uint8_t priority, int32_t y_min, in
                             pix = (pixels >> 20) & 0xf; HWSprites_draw_native_pixel();
                             pix = (pixels >> 24) & 0xf; HWSprites_draw_native_pixel();
                             pix = (pixels >> 28) & 0xf; HWSprites_draw_native_pixel();
+
+                            if ((pixels & 0x0f000000) == 0x0f000000)
+                                break;
+                        }
+                    }
+                }
+                else if (shadow == 0)
+                {
+                    // Scaled non-shadow sprites: omit the invariant shadow check per pixel.
+                    if (flip == 0)
+                    {
+                        uint16_t sprite_addr = addr - 1;
+
+                        for (x = xpos; (xdelta > 0 && x < Config_s16_width) || (xdelta < 0 && x >= 0); )
+                        {
+                            uint32_t pixels = spritedata[++sprite_addr];
+
+                            pix = (pixels >> 28) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >> 24) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >> 20) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >> 16) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >> 12) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >>  8) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >>  4) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >>  0) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+
+                            if ((pixels & 0x000000f0) == 0x000000f0)
+                                break;
+                        }
+                    }
+                    else
+                    {
+                        uint16_t sprite_addr = addr + 1;
+
+                        for (x = xpos; (xdelta > 0 && x < Config_s16_width) || (xdelta < 0 && x >= 0); )
+                        {
+                            uint32_t pixels = spritedata[--sprite_addr];
+
+                            pix = (pixels >>  0) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >>  4) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >>  8) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >> 12) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >> 16) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >> 20) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >> 24) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                            pix = (pixels >> 28) & 0xf; while (xacc < 0x200) { HWSprites_draw_pixel_opaque(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
 
                             if ((pixels & 0x0f000000) == 0x0f000000)
                                 break;

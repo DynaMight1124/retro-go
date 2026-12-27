@@ -159,6 +159,7 @@ void tick(bool draw_frame)
             }
             break;
 
+#ifndef RETRO_GO
             case STATE_MENU:
             {
             Menu_tick(packet);
@@ -175,6 +176,7 @@ void tick(bool draw_frame)
             Menu_init();
             cannonball_state = STATE_MENU;
             break;
+#endif
     }
 
 #ifdef RETRO_GO
