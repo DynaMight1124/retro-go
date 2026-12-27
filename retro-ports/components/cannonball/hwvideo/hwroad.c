@@ -151,8 +151,13 @@ static const DRAM_ATTR uint8_t priority_color_index[2][64] =
 void HWRoad_Create(void)
 {
     if (!HWRoad_roads) HWRoad_roads = malloc(0x40200);
+#ifdef RETRO_GO
+    if (!HWRoad_ram) HWRoad_ram = rg_alloc((ROAD_RAM_SIZE / 2) * sizeof(uint16_t), MEM_FAST);
+    if (!HWRoad_ramBuff) HWRoad_ramBuff = rg_alloc((ROAD_RAM_SIZE / 2) * sizeof(uint16_t), MEM_FAST);
+#else
     if (!HWRoad_ram) HWRoad_ram = malloc((ROAD_RAM_SIZE / 2) * sizeof(uint16_t));
     if (!HWRoad_ramBuff) HWRoad_ramBuff = malloc((ROAD_RAM_SIZE / 2) * sizeof(uint16_t));
+#endif
 }
 
 void HWRoad_Destroy(void)
@@ -170,8 +175,10 @@ void HWRoad_render_background_lores(uint16_t*);
 void HWRoad_render_foreground_lores(uint16_t*);
 void HWRoad_render_background_lores_rows(uint16_t*, int, int);
 void HWRoad_render_foreground_lores_rows(uint16_t*, int, int);
+#ifndef RETRO_GO
 void HWRoad_render_background_hires(uint16_t*);
 void HWRoad_render_foreground_hires(uint16_t*);
+#endif
 
 void (*HWRoad_render_background)(uint16_t*);
 void (*HWRoad_render_foreground)(uint16_t*);
@@ -188,12 +195,14 @@ void HWRoad_init(const uint8_t* src_road, const uint8_t hires)
     if (src_road)
         HWRoad_decode_road(src_road);
     
+#ifndef RETRO_GO
     if (hires)
     {
         HWRoad_render_background = &HWRoad_render_background_hires;
         HWRoad_render_foreground = &HWRoad_render_foreground_hires;
     }
     else
+#endif
     {
         HWRoad_render_background = &HWRoad_render_background_lores;
         HWRoad_render_foreground = &HWRoad_render_foreground_lores;   
@@ -272,6 +281,11 @@ void HWRoad_write32(uint32_t* adr, const uint32_t data)
 
 uint16_t HWRoad_read_road_control()
 {
+#ifdef RETRO_GO
+    uint16_t *temp = HWRoad_ram;
+    HWRoad_ram = HWRoad_ramBuff;
+    HWRoad_ramBuff = temp;
+#else
     uint16_t i;
     uint32_t *src = (uint32_t *)HWRoad_ram;
     uint32_t *dst = (uint32_t *)HWRoad_ramBuff;
@@ -283,6 +297,7 @@ uint16_t HWRoad_read_road_control()
         *src++ = *dst;
         *dst++ = temp;
     }
+#endif
 
     return 0xffff;
 }
@@ -357,6 +372,34 @@ void HWRoad_render_background_lores(uint16_t* pixels)
     HWRoad_render_background_lores_rows(pixels, 0, 1);
 }
 
+static inline void IRAM_ATTR render_single_road_row(
+    uint16_t *pPixel, const uint8_t *src, int32_t hpos,
+    const uint16_t *ctab, uint16_t ext_color)
+{
+    road_packed_u32_t *output = (road_packed_u32_t *)pPixel;
+    const uint32_t ext_pair = ext_color | ((uint32_t)ext_color << 16);
+    const int width = Config_s16_width;
+
+    for (int x = 0; x < width; x += 2)
+    {
+        if (hpos >= 0x200 && hpos <= 0xffd)
+        {
+            *output++ = ext_pair;
+            hpos += 2;
+        }
+        else
+        {
+            int p0 = (hpos < 0x200) ? src[hpos] : 3;
+            hpos = (hpos + 1) & 0xfff;
+            int p1 = (hpos < 0x200) ? src[hpos] : 3;
+            hpos = (hpos + 1) & 0xfff;
+            uint16_t c0 = (p0 == 3) ? ext_color : ctab[p0];
+            uint16_t c1 = (p1 == 3) ? ext_color : ctab[p1];
+            *output++ = c0 | ((uint32_t)c1 << 16);
+        }
+    }
+}
+
 // Foreground: Render From ROM
 void IRAM_ATTR HWRoad_render_foreground_lores_rows(uint16_t* pixels, int first_y, int y_step)
 {
@@ -417,57 +460,86 @@ void IRAM_ATTR HWRoad_render_foreground_lores_rows(uint16_t* pixels, int first_y
                 if (data0 & 0x800)
                     continue;
                 hpos0 = (hpos0 - (s16_x + HWRoad_x_offset)) & 0xfff;
-                road_packed_u32_t* output0 = (road_packed_u32_t*)pPixel;
-                for (x = 0; x < Config_s16_width; x += 2)
-                {
-                    int pix0a = (hpos0 < 0x200) ? src0[hpos0] : 3;
-                    hpos0 = (hpos0 + 1) & 0xfff;
-                    int pix0b = (hpos0 < 0x200) ? src0[hpos0] : 3;
-                    hpos0 = (hpos0 + 1) & 0xfff;
-                    *output0++ = color_table[pix0a] |
-                                 ((uint32_t)color_table[pix0b] << 16);
-                }
+                render_single_road_row(pPixel, src0, hpos0, &color_table[0x00], color_table[0x03]);
                 break;
 
             case 1:
                 hpos0 = (hpos0 - (s16_x + HWRoad_x_offset)) & 0xfff;
                 hpos1 = (hpos1 - (s16_x + HWRoad_x_offset)) & 0xfff;
-                road_packed_u32_t* output1 = (road_packed_u32_t*)pPixel;
-                for (x = 0; x < Config_s16_width; x += 2)
+                if (data1 & 0x800)
                 {
-                    int pix0a = (hpos0 < 0x200) ? src0[hpos0] : 3;
-                    int pix1a = (hpos1 < 0x200) ? src1[hpos1] : 3;
-                    hpos0 = (hpos0 + 1) & 0xfff;
-                    hpos1 = (hpos1 + 1) & 0xfff;
-                    uint16_t out_a = color_table[priority_color_index[0][(pix0a << 3) | pix1a]];
+                    render_single_road_row(pPixel, src0, hpos0, &color_table[0x00], color_table[0x03]);
+                }
+                else if (data0 & 0x800)
+                {
+                    render_single_road_row(pPixel, src1, hpos1, &color_table[0x10], color_table[0x03]);
+                }
+                else
+                {
+                    road_packed_u32_t* output1 = (road_packed_u32_t*)pPixel;
+                    const uint32_t ext_pair = color_table[0x03] | ((uint32_t)color_table[0x03] << 16);
+                    for (x = 0; x < Config_s16_width; x += 2)
+                    {
+                        if (hpos0 >= 0x200 && hpos0 <= 0xffd && hpos1 >= 0x200 && hpos1 <= 0xffd)
+                        {
+                            *output1++ = ext_pair;
+                            hpos0 += 2;
+                            hpos1 += 2;
+                            continue;
+                        }
+                        int pix0a = (hpos0 < 0x200) ? src0[hpos0] : 3;
+                        int pix1a = (hpos1 < 0x200) ? src1[hpos1] : 3;
+                        hpos0 = (hpos0 + 1) & 0xfff;
+                        hpos1 = (hpos1 + 1) & 0xfff;
+                        uint16_t out_a = color_table[priority_color_index[0][(pix0a << 3) | pix1a]];
 
-                    int pix0b = (hpos0 < 0x200) ? src0[hpos0] : 3;
-                    int pix1b = (hpos1 < 0x200) ? src1[hpos1] : 3;
-                    hpos0 = (hpos0 + 1) & 0xfff;
-                    hpos1 = (hpos1 + 1) & 0xfff;
-                    uint16_t out_b = color_table[priority_color_index[0][(pix0b << 3) | pix1b]];
-                    *output1++ = out_a | ((uint32_t)out_b << 16);
+                        int pix0b = (hpos0 < 0x200) ? src0[hpos0] : 3;
+                        int pix1b = (hpos1 < 0x200) ? src1[hpos1] : 3;
+                        hpos0 = (hpos0 + 1) & 0xfff;
+                        hpos1 = (hpos1 + 1) & 0xfff;
+                        uint16_t out_b = color_table[priority_color_index[0][(pix0b << 3) | pix1b]];
+                        *output1++ = out_a | ((uint32_t)out_b << 16);
+                    }
                 }
                 break;
 
             case 2:
                 hpos0 = (hpos0 - (s16_x + HWRoad_x_offset)) & 0xfff;
                 hpos1 = (hpos1 - (s16_x + HWRoad_x_offset)) & 0xfff;
-                road_packed_u32_t* output2 = (road_packed_u32_t*)pPixel;
-                for (x = 0; x < Config_s16_width; x += 2)
+                if (data0 & 0x800)
                 {
-                    int pix0a = (hpos0 < 0x200) ? src0[hpos0] : 3;
-                    int pix1a = (hpos1 < 0x200) ? src1[hpos1] : 3;
-                    hpos0 = (hpos0 + 1) & 0xfff;
-                    hpos1 = (hpos1 + 1) & 0xfff;
-                    uint16_t out_a = color_table[priority_color_index[1][(pix0a << 3) | pix1a]];
+                    render_single_road_row(pPixel, src1, hpos1, &color_table[0x10], color_table[0x13]);
+                }
+                else if (data1 & 0x800)
+                {
+                    render_single_road_row(pPixel, src0, hpos0, &color_table[0x00], color_table[0x13]);
+                }
+                else
+                {
+                    road_packed_u32_t* output2 = (road_packed_u32_t*)pPixel;
+                    const uint32_t ext_pair = color_table[0x13] | ((uint32_t)color_table[0x13] << 16);
+                    for (x = 0; x < Config_s16_width; x += 2)
+                    {
+                        if (hpos0 >= 0x200 && hpos0 <= 0xffd && hpos1 >= 0x200 && hpos1 <= 0xffd)
+                        {
+                            *output2++ = ext_pair;
+                            hpos0 += 2;
+                            hpos1 += 2;
+                            continue;
+                        }
+                        int pix0a = (hpos0 < 0x200) ? src0[hpos0] : 3;
+                        int pix1a = (hpos1 < 0x200) ? src1[hpos1] : 3;
+                        hpos0 = (hpos0 + 1) & 0xfff;
+                        hpos1 = (hpos1 + 1) & 0xfff;
+                        uint16_t out_a = color_table[priority_color_index[1][(pix0a << 3) | pix1a]];
 
-                    int pix0b = (hpos0 < 0x200) ? src0[hpos0] : 3;
-                    int pix1b = (hpos1 < 0x200) ? src1[hpos1] : 3;
-                    hpos0 = (hpos0 + 1) & 0xfff;
-                    hpos1 = (hpos1 + 1) & 0xfff;
-                    uint16_t out_b = color_table[priority_color_index[1][(pix0b << 3) | pix1b]];
-                    *output2++ = out_a | ((uint32_t)out_b << 16);
+                        int pix0b = (hpos0 < 0x200) ? src0[hpos0] : 3;
+                        int pix1b = (hpos1 < 0x200) ? src1[hpos1] : 3;
+                        hpos0 = (hpos0 + 1) & 0xfff;
+                        hpos1 = (hpos1 + 1) & 0xfff;
+                        uint16_t out_b = color_table[priority_color_index[1][(pix0b << 3) | pix1b]];
+                        *output2++ = out_a | ((uint32_t)out_b << 16);
+                    }
                 }
                 break;
 
@@ -475,16 +547,7 @@ void IRAM_ATTR HWRoad_render_foreground_lores_rows(uint16_t* pixels, int first_y
                 if (data1 & 0x800)
                     continue;
                 hpos1 = (hpos1 - (s16_x + HWRoad_x_offset)) & 0xfff;
-                road_packed_u32_t* output3 = (road_packed_u32_t*)pPixel;
-                for (x = 0; x < Config_s16_width; x += 2)
-                {
-                    int pix1a = (hpos1 < 0x200) ? src1[hpos1] : 3;
-                    hpos1 = (hpos1 + 1) & 0xfff;
-                    int pix1b = (hpos1 < 0x200) ? src1[hpos1] : 3;
-                    hpos1 = (hpos1 + 1) & 0xfff;
-                    *output3++ = color_table[0x10 + pix1a] |
-                                 ((uint32_t)color_table[0x10 + pix1b] << 16);
-                }
+                render_single_road_row(pPixel, src1, hpos1, &color_table[0x10], color_table[0x13]);
                 break;
             } // end switch
     } // end for
@@ -495,6 +558,7 @@ void HWRoad_render_foreground_lores(uint16_t* pixels)
     HWRoad_render_foreground_lores_rows(pixels, 0, 1);
 }
 
+#ifndef RETRO_GO
 // ------------------------------------------------------------------------------------------------
 // High Resolution (Double Resolution) Road Rendering
 // ------------------------------------------------------------------------------------------------
@@ -730,3 +794,4 @@ void HWRoad_render_foreground_hires(uint16_t* pixels)
             } // end switch
     } // end for
 }
+#endif

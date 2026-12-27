@@ -28,6 +28,7 @@
 #include <assert.h>
 
 static void no_scale( SDL_Surface *src_surface, SDL_Surface *dst_surface );
+#ifndef ESP_PLATFORM
 static void nn_32( SDL_Surface *src_surface, SDL_Surface *dst_surface );
 static void nn_16( SDL_Surface *src_surface, SDL_Surface *dst_surface );
 
@@ -39,12 +40,15 @@ static void scale3x_16( SDL_Surface *src_surface, SDL_Surface *dst_surface );
 void hq2x_32( SDL_Surface *src_surface, SDL_Surface *dst_surface );
 void hq3x_32( SDL_Surface *src_surface, SDL_Surface *dst_surface );
 void hq4x_32( SDL_Surface *src_surface, SDL_Surface *dst_surface );
+#endif
 
 uint scaler;
 
 const struct Scalers scalers[] =
 {
-#if defined(TARGET_GP2X) || defined(TARGET_DINGUX)
+#if defined(ESP_PLATFORM)
+	{ 1 * vga_width, 1 * vga_height, no_scale, NULL,       NULL,       "None" },
+#elif defined(TARGET_GP2X) || defined(TARGET_DINGUX)
 	{ 320,           240,            no_scale, nn_16,      nn_32,      "None" },
 #else
 	{ 1 * vga_width, 1 * vga_height, no_scale, nn_16,      nn_32,      "None" },
@@ -96,6 +100,7 @@ void no_scale( SDL_Surface *src_surface, SDL_Surface *dst_surface )
 }
 
 
+#ifndef ESP_PLATFORM
 void nn_32( SDL_Surface *src_surface, SDL_Surface *dst_surface )
 {
 	Uint8 *src = (Uint8 *)src_surface->pixels, *src_temp,
@@ -435,4 +440,5 @@ void scale3x_16( SDL_Surface *src_surface, SDL_Surface *dst_surface )
 		dst = dst_temp + 3 * dst_pitch;
 	}
 }
+#endif
 

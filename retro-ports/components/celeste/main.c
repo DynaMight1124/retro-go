@@ -578,7 +578,8 @@ int celeste_game_main(int argc, char* argv[]) {
 
         int64_t work_end = rg_system_timer();
         int frame_time_us = app ? app->frameTime : (1000000 / 30);
-        int busy_us = (int)(work_end - frame_start) - display_wait_us;
+        int elapsed_us = (int)(work_end - frame_start);
+        int busy_us = (elapsed_us <= frame_time_us) ? (elapsed_us - display_wait_us) : elapsed_us;
         if (busy_us < 0) busy_us = 0;
         rg_system_tick(busy_us);
 

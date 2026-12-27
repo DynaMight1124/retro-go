@@ -30,12 +30,12 @@
 #include <string.h> // memset()
 #include "opl.h"
 #include "esp_heap_caps.h"
-
 #include "esp_attr.h"
+#include <rg_system.h>
 
 // per-chip variables
 Bitu chip_num;
-EXT_RAM_BSS_ATTR op_type op[MAXOPERATORS];
+static op_type *op = NULL;
 
 Bits int_samplerate;
 	
@@ -58,7 +58,13 @@ Bit32u tremtab_add;
 static Bit32u generator_add;	// should be a chip parameter
 
 static fltype recipsamp;	// inverse of sampling rate
-static EXT_RAM_BSS_ATTR Bit16s wavtable[WAVEPREC*3];	// wave form table
+static Bit16s *wavtable = NULL;	// wave form table
+
+// Scratch buffers for adlib_getsample() kept in internal RAM instead of on the audio_task stack.
+static Bit32s *opl_outbufl = NULL;
+static Bit32s *opl_vib_lut = NULL;
+static Bit32s *opl_trem_lut = NULL;
+static Bitu opl_initfirstime = 0;
 
 // vibrato/tremolo tables
 static EXT_RAM_BSS_ATTR Bit32s vib_table[VIBTAB_SIZE];
@@ -516,6 +522,17 @@ void adlib_init(Bit32u samplerate) {
 		memset(wavtable,0,WAVEPREC*3*sizeof(Bit16s));
 	}
 */
+	if (!op)
+		op = (op_type *)rg_alloc(sizeof(op_type) * MAXOPERATORS, MEM_FAST);
+	if (!wavtable)
+		wavtable = (Bit16s *)rg_alloc(WAVEPREC * 3 * sizeof(Bit16s), MEM_FAST);
+	if (!opl_outbufl)
+		opl_outbufl = (Bit32s *)rg_alloc(BLOCKBUF_SIZE * sizeof(Bit32s), MEM_FAST);
+	if (!opl_vib_lut)
+		opl_vib_lut = (Bit32s *)rg_alloc(BLOCKBUF_SIZE * sizeof(Bit32s), MEM_FAST);
+	if (!opl_trem_lut)
+		opl_trem_lut = (Bit32s *)rg_alloc(BLOCKBUF_SIZE * sizeof(Bit32s), MEM_FAST);
+
 	memset((void *)adlibreg,0,sizeof(adlibreg));
 	memset((void *)op,0,sizeof(op_type)*MAXOPERATORS);
 	memset((void *)wave_sel,0,sizeof(wave_sel));
@@ -598,9 +615,8 @@ void adlib_init(Bit32u samplerate) {
 	for (i=0; i<BLOCKBUF_SIZE; i++) tremval_const[i] = FIXEDPT;
 
 
-	static Bitu initfirstime = 0;
-	if (!initfirstime) {
-		initfirstime = 1;
+	if (!opl_initfirstime) {
+		opl_initfirstime = 1;
 
 		// create waveform tables
 		for (i=0;i<(WAVEPREC>>1);i++) {
@@ -634,6 +650,15 @@ void adlib_init(Bit32u samplerate) {
 }
 
 
+
+void adlib_deinit(void) {
+	if (op) { free(op); op = NULL; }
+	if (wavtable) { free(wavtable); wavtable = NULL; }
+	if (opl_outbufl) { free(opl_outbufl); opl_outbufl = NULL; }
+	if (opl_vib_lut) { free(opl_vib_lut); opl_vib_lut = NULL; }
+	if (opl_trem_lut) { free(opl_trem_lut); opl_trem_lut = NULL; }
+	opl_initfirstime = 0;
+}
 
 void adlib_write(Bitu idx, Bit8u val) {
 	Bit32u second_set = idx & 0x100;
@@ -993,16 +1018,18 @@ void adlib_getsample(Bit16s* sndptr, Bits numsamples) {
 	Bits i, endsamples;
 	op_type* cptr;
 
+	if (!op || !wavtable || !opl_outbufl || !opl_vib_lut || !opl_trem_lut)
+		return;
 
-	Bit32s outbufl[BLOCKBUF_SIZE];
+	Bit32s *outbufl = opl_outbufl;
 #if defined(OPLTYPE_IS_OPL3)
 	// second output buffer (right channel for opl3 stereo)
 	Bit32s outbufr[BLOCKBUF_SIZE];
 #endif
 
 	// vibrato/tremolo lookup tables (global, to possibly be used by all operators)
-	Bit32s vib_lut[BLOCKBUF_SIZE];
-	Bit32s trem_lut[BLOCKBUF_SIZE];
+	Bit32s *vib_lut = opl_vib_lut;
+	Bit32s *trem_lut = opl_trem_lut;
 
 	Bits samples_to_process = numsamples;
 
@@ -1010,7 +1037,7 @@ void adlib_getsample(Bit16s* sndptr, Bits numsamples) {
 		endsamples = samples_to_process-cursmp;
 		if (endsamples>BLOCKBUF_SIZE) endsamples = BLOCKBUF_SIZE;
 
-		memset((void*)&outbufl,0,endsamples*sizeof(Bit32s));
+		memset((void*)outbufl,0,endsamples*sizeof(Bit32s));
 #if defined(OPLTYPE_IS_OPL3)
 		// clear second output buffer (opl3 stereo)
 		if (adlibreg[0x105]&1) memset((void*)&outbufr,0,endsamples*sizeof(Bit32s));

@@ -85,7 +85,11 @@ int16_t SegaPCM_read_buffer(const uint8_t, uint32_t);
 uint32_t PCM_BUFFER_SIZE;
 
 // Sound buffer stream
+#ifdef RETRO_GO
+int16_t *SegaPCM_buffer = NULL;
+#else
 int16_t SegaPCM_buffer[(REAL_AUDIO_FREQUENCY / 30) * 2]; // maximum possible buffer size.  
+#endif
 
 // Frames per second
 uint32_t SegaPCM_fps; 
@@ -129,6 +133,13 @@ void SegaPCM_Create(uint32_t clock, RomLoader* rom, uint8_t* ram, int32_t bank)
 
 void SegaPCM_Destroy()
 {
+#ifdef RETRO_GO
+    if (SegaPCM_buffer)
+    {
+        free(SegaPCM_buffer);
+        SegaPCM_buffer = NULL;
+    }
+#endif
 }
 
 void SegaPCM_init(int32_t fps)
@@ -143,6 +154,12 @@ void SegaPCM_init(int32_t fps)
     SegaPCM_channels    = SEGAPCM_STEREO;
     SegaPCM_frame_size =  SegaPCM_sample_freq / SegaPCM_fps;
     SegaPCM_buffer_size = SegaPCM_frame_size * SegaPCM_channels;
+
+#ifdef RETRO_GO
+    if (SegaPCM_buffer)
+        free(SegaPCM_buffer);
+    SegaPCM_buffer = (int16_t *)rg_alloc(SegaPCM_buffer_size * sizeof(int16_t), MEM_FAST);
+#endif
 
     SegaPCM_initalized = 1;
 }
@@ -165,14 +182,17 @@ void SegaPCM_stream_update()
             uint32_t addr = (regs[0x85] << 16) | (regs[0x84] << 8) | SegaPCM_low[ch];
             uint32_t loop = (regs[0x05] << 16) | (regs[0x04] << 8);
             uint8_t end   =  regs[0x06] + 1;
+            const uint32_t increment = (regs[7] * SegaPCM_downsample_fixed) >> 16;
+            const int32_t vol_l = regs[2];
+            const int32_t vol_r = regs[3];
+            const int32_t rgnmask = SegaPCM_rgnmask;
+            int16_t *buf = SegaPCM_buffer;
 
             uint32_t i;
 
             // loop over samples on this channel
             for (i = 0; i < SegaPCM_frame_size; i++) 
             {
-                int8_t v = 0;
-
                 // handle looping if we've hit the end
                 if ((addr >> 16) == end) 
                 {
@@ -188,15 +208,14 @@ void SegaPCM_stream_update()
                 }
 
                 // fetch the sample
-                v = rom[(addr >> 8) & SegaPCM_rgnmask] - 0x80;
+                int32_t v = (int8_t)(rom[(addr >> 8) & rgnmask] - 0x80);
 
                 // apply panning
-                SegaPCM_write_buffer(SEGAPCM_LEFT,  i, SegaPCM_read_buffer(SEGAPCM_LEFT,  i) + (v * regs[2]));
-                SegaPCM_write_buffer(SEGAPCM_RIGHT, i, SegaPCM_read_buffer(SEGAPCM_RIGHT, i) + (v * regs[3]));
+                buf[0] = (int16_t)(buf[0] + v * vol_l);
+                buf[1] = (int16_t)(buf[1] + v * vol_r);
+                buf += 2;
 
                 // Advance.
-                // Cannonball Change: Output at a fixed 44,100Hz.
-                uint32_t increment = (regs[7] * SegaPCM_downsample_fixed) >> 16;
                 addr = (addr + increment) & 0xffffff;
             }
 
@@ -219,9 +238,8 @@ void SegaPCM_set_volume(uint8_t v)
 
 void SegaPCM_clear_buffer()
 {
-    uint32_t i;
-    for (i = 0; i < SegaPCM_buffer_size; i++)
-        SegaPCM_buffer[i] = 0;
+    if (SegaPCM_buffer)
+        memset(SegaPCM_buffer, 0, SegaPCM_buffer_size * sizeof(int16_t));
 }
 
 void SegaPCM_write_buffer(const uint8_t channel, uint32_t address, int16_t value)

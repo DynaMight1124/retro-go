@@ -39,10 +39,7 @@ set(COMPONENT_SRCS
     "engine/outrun.c"
     "engine/audio/osound.c"
     "engine/audio/osoundint.c"
-    "font/font_drawing.c"
     "frontend/config.c"
-    "frontend/menu.c"
-    "frontend/ttrial.c"
     "hwaudio/segapcm.c"
     "hwaudio/ym2151.c"
     "hwvideo/hwroad.c"
@@ -77,8 +74,15 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 
 target_compile_options(${COMPONENT_LIB} PRIVATE "-include" "${CMAKE_CURRENT_SOURCE_DIR}/globals.h")
 
-# Cannonball's software road/sprite renderers are dominated by tight nested
-# loops. The inherited ESP-IDF command line currently ends at -O2 even though
-# Retro-Go reports an optimized build, so make the application-local intent
-# explicit without changing shared target configuration.
-target_compile_options(${COMPONENT_LIB} PRIVATE -O3)
+# Optimize cold engine/frontend code for size (-Os) to reduce flash footprint
+# and ESP32 32 KB unified flash cache pressure, while keeping -O3 on the hot
+# software renderers and audio synthesizers.
+target_compile_options(${COMPONENT_LIB} PRIVATE -Os)
+set_source_files_properties(
+    "hwvideo/hwroad.c"
+    "hwvideo/hwsprites.c"
+    "hwvideo/hwtiles.c"
+    "hwaudio/ym2151.c"
+    "hwaudio/segapcm.c"
+    PROPERTIES COMPILE_OPTIONS "-O3"
+)

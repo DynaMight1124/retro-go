@@ -122,10 +122,23 @@ SDL_Surface *SDL_CreateRGBSurface(Uint32 flags, int width, int height, int depth
 
     if (primary_surface == NULL)
     {
-        // Display expansion reads these buffers sequentially. Keep them in PSRAM so
-        // scarce internal RAM can hold OpenTyrian's randomly accessed render target.
+        // Display expansion reads these buffers sequentially. Keep pixels in PSRAM
+        // so scarce internal RAM can hold OpenTyrian's render target, but give each
+        // surface its own 512-byte internal palette so the display task avoids
+        // per-pixel random PSRAM palette lookups.
         for (int i = 0; i < PRIMARY_SURFACE_COUNT; ++i)
+        {
             rg_primary_surfaces[i] = rg_surface_create(width, height, FB_PIXEL_FORMAT, MEM_SLOW);
+            if (rg_primary_surfaces[i])
+            {
+                uint16_t *fast_pal = (uint16_t *)rg_alloc(256 * sizeof(uint16_t), MEM_FAST | MEM_NOPANIC);
+                if (fast_pal)
+                {
+                    rg_primary_surfaces[i]->palette = fast_pal;
+                    rg_primary_surfaces[i]->free_palette = true;
+                }
+            }
+        }
 
         if (!rg_primary_surfaces[0] || !rg_primary_surfaces[1])
         {

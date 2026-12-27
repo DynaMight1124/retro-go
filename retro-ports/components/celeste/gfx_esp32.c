@@ -48,6 +48,7 @@ static const uint16_t pico8_palette[16] = {
 
 /* Palette remap table (for palette swapping like PICO-8's pal()) */
 static uint8_t pal_remap[16] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+static bool pal_remapped = false;
 
 /* Simple 3x5 digit bitmaps for number display */
 static const uint8_t digit_bitmaps[10][5] = {
@@ -224,25 +225,51 @@ void gfx_blit_ex(const uint8_t* data, int x, int y, int w, int h,
 
 void gfx_spr(int id, int x, int y, bool flip_x, bool flip_y) {
     if (id < 0 || id >= SHEET_COLS * SHEET_ROWS) return;
+    if (x <= -SPRITE_SIZE || x >= SCREEN_W || y <= -SPRITE_SIZE || y >= SCREEN_H) return;
+
     uint8_t *fb = fb_surface->data;
     int pitch = fb_surface->stride;
 
-    int sx = (id % SHEET_COLS) * SPRITE_SIZE;
+    int sx = (id & (SHEET_COLS - 1)) * SPRITE_SIZE;
     int sy = (id / SHEET_COLS) * SPRITE_SIZE;
+
+    /* Fast path for unclipped, non-flipped, unremapped 8x8 sprites (~98% of level_draw) */
+    if (!flip_x && !flip_y && !pal_remapped &&
+        x >= 0 && x <= SCREEN_W - SPRITE_SIZE &&
+        y >= 0 && y <= SCREEN_H - SPRITE_SIZE) {
+        const uint8_t *src = &sprite_sheet[sy * SPRITE_SHEET_W + sx];
+        uint8_t *dst = &fb[y * pitch + x];
+        for (int py = 0; py < SPRITE_SIZE; py++) {
+            uint8_t c;
+            if ((c = src[0])) dst[0] = c;
+            if ((c = src[1])) dst[1] = c;
+            if ((c = src[2])) dst[2] = c;
+            if ((c = src[3])) dst[3] = c;
+            if ((c = src[4])) dst[4] = c;
+            if ((c = src[5])) dst[5] = c;
+            if ((c = src[6])) dst[6] = c;
+            if ((c = src[7])) dst[7] = c;
+            src += SPRITE_SHEET_W;
+            dst += pitch;
+        }
+        return;
+    }
 
     for (int py = 0; py < SPRITE_SIZE; py++) {
         int dy = y + py;
         if (dy < 0 || dy >= SCREEN_H) continue;
         int src_py = flip_y ? (SPRITE_SIZE - 1 - py) : py;
+        const uint8_t *src_row = &sprite_sheet[(sy + src_py) * SPRITE_SHEET_W + sx];
+        uint8_t *dst_row = &fb[dy * pitch];
 
         for (int px = 0; px < SPRITE_SIZE; px++) {
             int dx = x + px;
             if (dx < 0 || dx >= SCREEN_W) continue;
             int src_px = flip_x ? (SPRITE_SIZE - 1 - px) : px;
 
-            uint8_t c = sprite_sheet[(sy + src_py) * SPRITE_SHEET_W + (sx + src_px)];
+            uint8_t c = src_row[src_px];
             if (c != 0) {
-                fb[dy * pitch + dx] = pal_remap[c & 0xF] & 0xF;
+                dst_row[dx] = pal_remap[c & 0xF] & 0xF;
             }
         }
     }
@@ -356,11 +383,16 @@ bool gfx_screenshot(const char *filename, int width, int height) {
 }
 
 void gfx_pal(uint8_t from, uint8_t to) {
-    if (from < 16) pal_remap[from] = to;
+    if (from < 16) {
+        pal_remap[from] = to;
+        if (to != from)
+            pal_remapped = true;
+    }
 }
 
 void gfx_pal_reset(void) {
     for (int i = 0; i < 16; i++) pal_remap[i] = i;
+    pal_remapped = false;
 }
 
 bool input_update(void) {

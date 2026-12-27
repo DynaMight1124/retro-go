@@ -55,10 +55,17 @@ int16_t ORoad_horizon_y_bak;
 uint16_t ORoad_pos_fine;
 int32_t ORoad_horizon_base;
 uint8_t ORoad_horizon_set;
+#ifdef RETRO_GO
+EXT_RAM_BSS_ATTR int16_t ORoad_road_x[ROAD_ARRAY_LENGTH];
+EXT_RAM_BSS_ATTR int16_t ORoad_road0_h[ROAD_ARRAY_LENGTH];
+EXT_RAM_BSS_ATTR int16_t ORoad_road1_h[ROAD_ARRAY_LENGTH];
+EXT_RAM_BSS_ATTR int16_t ORoad_road_unk[ROAD_ARRAY_LENGTH];
+#else
 int16_t ORoad_road_x[ROAD_ARRAY_LENGTH];
 int16_t ORoad_road0_h[ROAD_ARRAY_LENGTH];
 int16_t ORoad_road1_h[ROAD_ARRAY_LENGTH];
 int16_t ORoad_road_unk[ROAD_ARRAY_LENGTH];
+#endif
 int16_t *ORoad_road_y = NULL;
 
 

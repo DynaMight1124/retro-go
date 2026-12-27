@@ -78,6 +78,7 @@ void HWTiles_render8x8_tile_mask_clip_lores(
     uint16_t nMaskColour, 
     uint16_t nPaletteOffset);
         
+#ifndef RETRO_GO
 void HWTiles_render8x8_tile_mask_hires(
     uint16_t *buf,
     uint16_t nTileNumber, 
@@ -99,6 +100,7 @@ void HWTiles_render8x8_tile_mask_clip_hires(
     uint16_t nPaletteOffset);
         
  void HWTiles_set_pixel_x4(uint16_t *buf, uint32_t data);
+#endif
 
 void HWTiles_Create(void)
 {
@@ -152,6 +154,7 @@ void HWTiles_init(uint8_t* src_tiles, const uint8_t hires)
         }
     }
     
+#ifndef RETRO_GO
     if (hires)
     {
         HWTiles_s16_width_noscale = Config_s16_width >> 1;
@@ -159,6 +162,7 @@ void HWTiles_init(uint8_t* src_tiles, const uint8_t hires)
         HWTiles_render8x8_tile_mask_clip = &HWTiles_render8x8_tile_mask_clip_hires;
     }
     else
+#endif
     {
         HWTiles_s16_width_noscale = Config_s16_width;
         HWTiles_render8x8_tile_mask      = &HWTiles_render8x8_tile_mask_lores;
@@ -409,6 +413,7 @@ void IRAM_ATTR HWTiles_render8x8_tile_mask_clip_lores(uint16_t *buf, uint16_t nT
     }
 }
 
+#ifndef RETRO_GO
 void HWTiles_render8x8_tile_mask_hires(uint16_t *buf, uint16_t nTileNumber, uint16_t StartX, uint16_t StartY, uint16_t nTilePalette, uint16_t nColourDepth, uint16_t nMaskColour, uint16_t nPaletteOffset) 
 {
     int y;
@@ -484,3 +489,4 @@ void HWTiles_set_pixel_x4(uint16_t *buf, uint32_t data)
 {
     buf[0] = buf[1] = buf[0  + Config_s16_width] = buf[1 + Config_s16_width] = data;
 }
+#endif

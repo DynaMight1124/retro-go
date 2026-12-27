@@ -125,6 +125,11 @@ void audio_init(int sample_rate) {
 
 void audio_shutdown(void) {
     task_running = false;
+
+    int timeout = 100;
+    while (task_alive && timeout-- > 0) {
+        rg_task_delay(10);
+    }
 }
 
 void audio_deinit(void) {
@@ -201,12 +206,15 @@ static void audio_task(void *arg) {
         rg_alloc(buffer_frames * sizeof(*mus_buffer), MEM_FAST | MEM_NOPANIC);
     int32_t *mix_buffer =
         rg_alloc(buffer_frames * sizeof(*mix_buffer), MEM_FAST | MEM_NOPANIC);
+    const size_t music_io_buf_size = 16 * 1024;
+    char *music_io_buf = rg_alloc(music_io_buf_size, MEM_SLOW | MEM_NOPANIC);
 
     if (!buffer || !mus_buffer || !mix_buffer) {
         RG_LOGE("Unable to allocate audio mix buffers.");
         free(buffer);
         free(mus_buffer);
         free(mix_buffer);
+        free(music_io_buf);
         task_running = false;
         task_alive = false;
         return;
@@ -230,11 +238,13 @@ static void audio_task(void *arg) {
             current_music.active = false;
 
             if (music_index >= 0) {
-                char path[256];
+                char path[128];
                 snprintf(path, sizeof(path), MUS_PATH, music_index);
                 FILE *f = fopen(path, "rb");
                 if (f) {
-                    uint8_t header[1024];
+                    if (music_io_buf)
+                        setvbuf(f, music_io_buf, _IOFBF, music_io_buf_size);
+                    uint8_t header[256];
                     size_t read_len = fread(header, 1, sizeof(header), f);
                     if (read_len > 44 && memcmp(header, "RIFF", 4) == 0) {
                         uint8_t *ptr = header + 12;
@@ -314,6 +324,7 @@ static void audio_task(void *arg) {
     free(buffer);
     free(mus_buffer);
     free(mix_buffer);
+    free(music_io_buf);
 
     RG_LOGI("Audio task finished.\n");
 

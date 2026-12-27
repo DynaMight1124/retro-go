@@ -61,6 +61,7 @@ extern uint16_t* Audio_mix_buffer;
 
 // Explicit declarations
 void Audio_init(void);
+void Audio_stop_audio(void);
 void Audio_tick(void);
 void Audio_wait(void);
 void tick(bool draw_frame);
@@ -91,6 +92,29 @@ static void event_handler(int event, void *arg)
     {
         rg_display_submit(presented_screen ? presented_screen : screen, 0);
     }
+    else if (event == RG_EVENT_SHUTDOWN)
+    {
+        Audio_stop_audio();
+        if (video_worker_task)
+        {
+            rg_task_msg_t msg = {.type = RG_TASK_MSG_STOP};
+            rg_task_send(video_worker_task, &msg, 100);
+            video_worker_task = NULL;
+        }
+        rg_audio_set_mute(true);
+    }
+}
+
+static bool save_state_handler(const char *filename)
+{
+    rg_gui_alert("Not supported", "Save states are not supported in OutRun");
+    return false;
+}
+
+static bool load_state_handler(const char *filename)
+{
+    rg_gui_alert("Not supported", "Save states are not supported in OutRun");
+    return false;
 }
 
 static bool reset_handler(bool hard)
@@ -191,7 +215,8 @@ void Render_convert_palette(uint32_t adr, uint32_t r, uint32_t g, uint32_t b)
     color = (color << 8) | (color >> 8);
 #endif
     Render_rgb[adr] = color;
-    
+
+#if !defined(RETRO_GO) || !CANNONBALL_DIRECT_RGB565
     // Shadows / Highlights: Apply 0.78 brightness multiplier
     // Crucial: Must use same R/G/B balance logic to avoid purple tint
     uint32_t sr4 = (r4 * 202) / 256;
@@ -207,6 +232,7 @@ void Render_convert_palette(uint32_t adr, uint32_t r, uint32_t g, uint32_t b)
     scolor = (scolor << 8) | (scolor >> 8);
 #endif
     Render_rgb[adr + S16_PALETTE_ENTRIES] = Render_rgb[adr + (S16_PALETTE_ENTRIES * 2)] = scolor;
+#endif
 }
 
 uint16_t IRAM_ATTR Render_shadow_color(uint16_t color)
@@ -215,19 +241,9 @@ uint16_t IRAM_ATTR Render_shadow_color(uint16_t color)
     color = (color << 8) | (color >> 8);
 #endif
 
-    // Render_rgb expands a 4-bit arcade component into RGB565. Recover those
-    // exact source nibbles and apply the same 202/256 shadow multiplier used
-    // when the shadow/highlight palette banks are built.
-    uint32_t r4 = ((color >> 11) & 0x1f) >> 1;
-    uint32_t g4 = ((color >> 5) & 0x3f) >> 2;
-    uint32_t b4 = (color & 0x1f) >> 1;
-    r4 = (r4 * 202) >> 8;
-    g4 = (g4 * 202) >> 8;
-    b4 = (b4 * 202) >> 8;
-
-    uint16_t shadow = (((r4 << 1) | (r4 >> 3)) << 11) |
-                      (((g4 << 2) | (g4 >> 2)) << 5) |
-                      ((b4 << 1) | (b4 >> 3));
+    // Fast 75% RGB565 darkening (~0.75 vs 202/256=0.789) without channel bleed:
+    // mask 0xe79c clears the bottom 2 bits of R(5), G(6), B(5) before >> 2.
+    uint16_t shadow = color - ((color & 0xe79c) >> 2);
 #if FB_SWAP_BYTES
     shadow = (shadow << 8) | (shadow >> 8);
 #endif
@@ -406,6 +422,8 @@ static int try_load(RomLoader* loader, const char* name1, const char* name2, int
 void cannonball_main(void)
 {
     const rg_handlers_t handlers = {
+        .loadState = &load_state_handler,
+        .saveState = &save_state_handler,
         .reset = &reset_handler,
         .screenshot = &screenshot_handler,
         .event = &event_handler,
@@ -419,6 +437,9 @@ void cannonball_main(void)
     // every light scene to display only 15 of its 30 emulated frames even
     // when rendering completed comfortably inside the 33.3 ms budget.
     app->frameskip = 0;
+
+    if (!rg_settings_exists(NS_APP, "DispScaling"))
+        rg_display_set_scaling(RG_DISPLAY_SCALING_FULL);
     
     strncpy(rom_base_path, ROM_PATH, sizeof(rom_base_path) - 1);
     
