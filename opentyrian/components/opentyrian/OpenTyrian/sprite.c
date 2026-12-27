@@ -81,8 +81,8 @@ void free_sprites( unsigned int table )
 		cur_sprite->height = 0;
 		cur_sprite->size   = 0;
 
-		//if(cur_sprite->data != NULL)
-		//	free(cur_sprite->data);
+		if (cur_sprite->data != NULL)
+			free(cur_sprite->data);
 		cur_sprite->data = NULL;
 	}
 

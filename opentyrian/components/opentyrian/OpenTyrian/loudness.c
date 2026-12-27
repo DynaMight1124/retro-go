@@ -31,6 +31,8 @@ static SemaphoreHandle_t music_mutex = NULL;
 
 float music_volume = 0, sample_volume = 0;
 float volume = 0;
+static int32_t music_volume_fp = 0;  // 8.8 fixed-point
+static int32_t sample_volume_fp = 0; // 8.8 fixed-point
 
 bool music_stopped = true;
 unsigned int song_playing = 0;
@@ -42,13 +44,9 @@ FILE *music_file = NULL;
 Uint32 *song_offset;
 Uint16 song_count = 0;
 
-#define DEFAULT_CHANNEL_CAP (48 * 1024)
-
-SAMPLE_TYPE *channel_buffer[SFX_CHANNELS] = { NULL };
-SAMPLE_TYPE *channel_pos[SFX_CHANNELS] = { NULL };
-Uint32 channel_len[SFX_CHANNELS] = { 0 };
-static Uint32 channel_cap[SFX_CHANNELS] = { 0 };
-Uint8 channel_vol[SFX_CHANNELS];
+static const Sint8 *channel_pos[SFX_CHANNELS] = { NULL };
+static Uint32 channel_len[SFX_CHANNELS] = { 0 };
+static Uint8 channel_vol[SFX_CHANNELS];
 
 
 int sound_init_state = false;
@@ -91,8 +89,6 @@ bool init_audio( void )
 	
 	for (unsigned int i = 0; i < SFX_CHANNELS; i++)
 	{
-		channel_cap[i] = DEFAULT_CHANNEL_CAP;
-		channel_buffer[i] = (SAMPLE_TYPE *)rg_alloc(channel_cap[i], MEM_SLOW);
 		channel_pos[i] = NULL;
 		channel_len[i] = 0;
 	}
@@ -148,11 +144,15 @@ IRAM_ATTR void audio_cb( void *user_data, unsigned char *sdl_buffer, int howmuch
 			ct -= (long)(REFRESH * i);
 		}
 		
-		/* Reduce the music volume. */
+		/* Reduce the music volume using 8.8 fixed-point math. */
 		int qu = howmuch / BYTES_PER_SAMPLE;
+		int32_t mvol = music_volume_fp;
 		for (int smp = 0; smp < qu; smp++)
 		{
-			feedme[smp] *= music_volume;
+			int32_t s = ((int32_t)feedme[smp] * mvol) >> 8;
+			if (s > 0x7fff) s = 0x7fff;
+			else if (s < -0x8000) s = -0x8000;
+			feedme[smp] = (SAMPLE_TYPE)s;
 		}
 
 		if (music_mutex)
@@ -162,29 +162,28 @@ IRAM_ATTR void audio_cb( void *user_data, unsigned char *sdl_buffer, int howmuch
 	if (!samples_disabled)
 	{
 		SDL_LockAudio();
-		/* SYN: Mix sound channels and shove into audio buffer */
+		/* SYN: Mix 8-bit SFX channels directly from digiFx using fixed-point math */
+		const unsigned int req_samples = (unsigned int)howmuch / BYTES_PER_SAMPLE;
 		for (int ch = 0; ch < SFX_CHANNELS; ch++)
 		{
+			Uint32 rem = channel_len[ch];
+			const Sint8 *src = channel_pos[ch];
+			if (rem == 0 || !src)
+				continue;
 
-			volume = sample_volume * (channel_vol[ch] / (float)SFX_CHANNELS);
-			
-			/* SYN: Don't copy more data than is in the channel! */
-			unsigned int qu = ((unsigned)howmuch > channel_len[ch] ? channel_len[ch] : (unsigned)howmuch) / BYTES_PER_SAMPLE;
+			/* Scale 8-bit signed sample (shifted << 8 to 16-bit) by (sample_vol_fp * channel_vol / SFX_CHANNELS) >> 8.
+			   The << 8 and >> 8 cancel out cleanly! */
+			int32_t ch_vol_fp = (sample_volume_fp * (int32_t)channel_vol[ch]) / SFX_CHANNELS;
+			unsigned int qu = (req_samples < rem) ? req_samples : rem;
 			for (unsigned int smp = 0; smp < qu; smp++)
 			{
-#if (BYTES_PER_SAMPLE == 2)
-				Sint64 clip = (Sint32)feedme[smp] + (Sint32)(channel_pos[ch][smp] * volume);
-				feedme[smp] = (clip > 0x7fff) ? 0x7fff : (clip <= -0x8000) ? -0x8000 : (Sint16)clip;
-#else  /* BYTES_PER_SAMPLE */
-				Sint16 clip = (Sint16)feedme[smp] + (Sint16)(channel_pos[ch][smp] * volume);
-				feedme[smp] = (clip > 0x7f) ? 0x7f : (clip <= -0x80) ? -0x80 : (Sint8)clip;
-#endif  /* BYTES_PER_SAMPLE */
+				int32_t clip = (int32_t)feedme[smp] + ((int32_t)src[smp] * ch_vol_fp);
+				feedme[smp] = (clip > 0x7fff) ? 0x7fff : (clip < -0x8000) ? -0x8000 : (Sint16)clip;
 			}
 			
-			channel_pos[ch] += qu;
-			channel_len[ch] -= qu * BYTES_PER_SAMPLE;
+			channel_pos[ch] = src + qu;
+			channel_len[ch] = rem - qu;
 			
-			/* SYN: If we've emptied a channel buffer, clear active pointer (retain buffer for reuse) */
 			if (channel_len[ch] == 0)
 			{
 				channel_pos[ch] = NULL;
@@ -208,16 +207,11 @@ void deinit_audio( void )
 	
 	for (unsigned int i = 0; i < SFX_CHANNELS; i++)
 	{
-		if (channel_buffer[i])
-		{
-			free(channel_buffer[i]);
-			channel_buffer[i] = NULL;
-		}
 		channel_pos[i] = NULL;
 		channel_len[i] = 0;
-		channel_cap[i] = 0;
 	}
 	
+	opl_deinit();
 	lds_free();
 	
 	if (music_mutex)
@@ -298,49 +292,19 @@ void set_volume( unsigned int music, unsigned int sample )
 {
 	music_volume = music * (1.5f / 255.0f);
 	sample_volume = sample * (1.0f / 255.0f);
+	music_volume_fp = (int32_t)(music_volume * 256.0f + 0.5f);
+	sample_volume_fp = (int32_t)(sample_volume * 256.0f + 0.5f);
 }
 
 void JE_multiSamplePlay(JE_byte *buffer, JE_word size, JE_byte chan, JE_byte vol)
 {
 	if (audio_disabled || samples_disabled || chan >= SFX_CHANNELS || !buffer || size == 0)
 		return;
-	
-	Uint32 needed = (Uint32)size * BYTES_PER_SAMPLE * SAMPLE_SCALING;
 
 	SDL_LockAudio();
-	
-	if (needed > channel_cap[chan])
-	{
-		if (channel_buffer[chan])
-			free(channel_buffer[chan]);
-		channel_buffer[chan] = (SAMPLE_TYPE *)rg_alloc(needed, MEM_SLOW);
-		channel_cap[chan] = channel_buffer[chan] ? needed : 0;
-	}
-
-	if (!channel_buffer[chan])
-	{
-		channel_len[chan] = 0;
-		channel_pos[chan] = NULL;
-		SDL_UnlockAudio();
-		return;
-	}
-
-	channel_len[chan] = needed;
-	channel_pos[chan] = channel_buffer[chan];
+	channel_pos[chan] = (const Sint8 *)buffer;
+	channel_len[chan] = size;
 	channel_vol[chan] = vol + 1;
-
-	for (int i = 0; i < size; i++)
-	{
-		for (int ex = 0; ex < SAMPLE_SCALING; ex++)
-		{
-#if (BYTES_PER_SAMPLE == 2)
-			channel_buffer[chan][(i * SAMPLE_SCALING) + ex] = (Sint8)buffer[i] << 8;
-#else  /* BYTES_PER_SAMPLE */
-			channel_buffer[chan][(i * SAMPLE_SCALING) + ex] = (Sint8)buffer[i];
-#endif  /* BYTES_PER_SAMPLE */
-		}
-	}
-
 	SDL_UnlockAudio();
 }
 

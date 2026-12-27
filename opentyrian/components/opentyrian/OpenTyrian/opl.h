@@ -107,7 +107,7 @@ typedef signed char		Bit8s;
 #define OP_ACT_NORMAL		0x01	// regular channel activated (bitmasked)
 #define OP_ACT_PERC			0x02	// percussion channel activated (bitmasked)
 
-#define BLOCKBUF_SIZE		512
+#define BLOCKBUF_SIZE		256
 
 
 // vibrato constants
@@ -181,6 +181,7 @@ void change_feedback(Bitu chanbase, op_type* op_pt);
 
 // general functions
 void adlib_init(Bit32u samplerate);
+void adlib_deinit(void);
 void adlib_write(Bitu idx, Bit8u val);
 void adlib_getsample(Bit16s* sndptr, Bits numsamples);
 
@@ -189,6 +190,7 @@ void adlib_write_index(Bitu port, Bit8u val);
 
 
 #define opl_init() adlib_init(OUTPUT_QUALITY * 11025)
+#define opl_deinit() adlib_deinit()
 #define opl_write(reg, val) adlib_write(reg, val)
 #define opl_update(buf, num) adlib_getsample(buf, num)
 
