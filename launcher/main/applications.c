@@ -147,6 +147,12 @@ static bool get_core_path(const char *partition, char *out_path, size_t out_len)
     return false;
 }
 
+static void make_app_fingerprint(const char *path, char *out, size_t out_len)
+{
+    rg_stat_t st = rg_storage_stat(path);
+    snprintf(out, out_len, "%s|%u|%lld", path, (unsigned)st.size, (long long)st.mtime);
+}
+
 static void application_start(retro_file_t *file, int load_state)
 {
     RG_ASSERT_ARG(file);
@@ -156,13 +162,13 @@ static void application_start(retro_file_t *file, int load_state)
     int flags = (gui.startup_mode ? RG_BOOT_ONCE : 0) | (load_state != -1 ? RG_BOOT_RESUME : 0);
     bookmark_add(BOOK_TYPE_RECENT, file); // This could relocate *file, but we no longer need it
 
-    if (rg_system_have_app(part) && strcmp(part, "bootstrap") != 0 && strcmp(part, "bootstrapped") != 0)
+    if (rg_system_have_app(part) && strcmp(part, "app-loader") != 0 && strcmp(part, "app-slot") != 0)
     {
         rg_system_switch_app(part, name, path, load_state, flags);
         return;
     }
 
-    if (strcmp(part, "bootstrap") == 0)
+    if (strcmp(part, "app-loader") == 0)
     {
         rg_system_switch_app(part, name, path, load_state, flags);
         return;
@@ -178,11 +184,14 @@ static void application_start(retro_file_t *file, int load_state)
         return;
     }
 
+    char fingerprint[RG_PATH_MAX + 32];
+    make_app_fingerprint(core_path, fingerprint, sizeof(fingerprint));
+
     char *last_flashed = rg_settings_get_string(NS_GLOBAL, "LastFlashedApp", NULL);
-    if (last_flashed && strcmp(last_flashed, core_path) == 0)
+    if (last_flashed && strcmp(last_flashed, fingerprint) == 0)
     {
         free(last_flashed);
-        rg_system_switch_app("bootstrapped", name, path, load_state, flags);
+        rg_system_switch_app("app-slot", name, path, load_state, flags);
         return;
     }
     free(last_flashed);
@@ -193,7 +202,7 @@ static void application_start(retro_file_t *file, int load_state)
     rg_settings_set_number(NS_GLOBAL, "NextBootFlags", flags);
     rg_settings_commit();
 
-    rg_system_switch_app("bootstrap", "bootstrap", core_path, 0, 0);
+    rg_system_switch_app("app-loader", "app-loader", core_path, 0, 0);
 }
 
 static uint32_t crc_read_file(retro_file_t *file, bool interactive)
@@ -714,7 +723,7 @@ static void application(const char *desc, const char *name, const char *exts, co
 
     char core_path[RG_PATH_MAX];
     bool have_flash_part = rg_system_have_app(part);
-    bool have_sd_core = rg_system_have_app("bootstrapped") && get_core_path(part, core_path, sizeof(core_path));
+    bool have_sd_core = rg_system_have_app("app-slot") && get_core_path(part, core_path, sizeof(core_path));
 
     if (!have_flash_part && !have_sd_core)
     {
@@ -762,7 +771,7 @@ void applications_init(void)
     application("MSX", "msx", "rom mx1 mx2 dsk", "fmsx", 0);
 
     // Special app to bootstrap native esp32 binaries from the SD card
-    application("Apps", "apps", "bin elf", "bootstrap", 0);
+    application("Apps", "apps", "bin", "app-loader", 0);
 
     if (rg_system_get_stats().freeMemory > 0x100000)
         crc_cache_init();

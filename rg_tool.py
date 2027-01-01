@@ -14,7 +14,7 @@ import zlib
 DEFAULT_TARGET = os.getenv("RG_TOOL_TARGET", "odroid-go")
 DEFAULT_BAUD = os.getenv("RG_TOOL_BAUD", "1152000")
 DEFAULT_PORT = os.getenv("RG_TOOL_PORT", "COM3")
-DEFAULT_APPS = os.getenv("RG_TOOL_APPS", "launcher retro-core prboom-go snes9x gwenesis fmsx gbsp bootstrap")
+DEFAULT_APPS = os.getenv("RG_TOOL_APPS", "launcher retro-core prboom-go snes9x gwenesis fmsx gbsp app-loader")
 PROJECT_NAME = os.getenv("PROJECT_NAME", "Retro-Go")
 PROJECT_ICON = os.getenv("PROJECT_ICON", "assets/icon.raw")
 PROJECT_APPS = {
@@ -27,7 +27,7 @@ PROJECT_APPS = {
   'gwenesis':     [0, 16, 1048576],
   'fmsx':         [0, 16, 655360],
   'gbsp':         [0, 16, 851968],
-  'bootstrap':    [0, 16, 393216],
+  'app-loader':   [0, 16, 393216],
 }
 # PROJECT_APPS = {}
 # for t in glob.glob("*/CMakeLists.txt"):
@@ -97,8 +97,8 @@ def build_image(apps, output_file, img_type="odroid", fatsize=0, target="unknown
             ota_next_id += 1
         args += [str(part[0]), str(subtype), str(part[2]), app, os.path.join(app, "build", app + ".bin")]
         
-    if 'bootstrap' in apps:
-        args += ["0", str(ota_next_id), "1572864", "bootstrapped", "none"]  # Edit bootstrap partition size here. 1572864 = 1.5MB, 1048576 = 1MB
+    if 'app-loader' in apps:
+        args += ["0", str(ota_next_id), "1572864", "app-slot", "none"]  # Edit app-slot partition size here. 1572864 = 1.5MB, 1048576 = 1MB
         ota_next_id += 1
 
     if fatsize:

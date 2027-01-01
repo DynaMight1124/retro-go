@@ -1,4 +1,4 @@
-# Retro-Go Bootstrap Flasher
+# Retro-Go App Loader
 
 An application for Retro-Go that allows you to dynamically flash and boot either official Retro-Go binary files or third-party native ESP32 binaries (e.g., custom games, utility apps, Arduino sketches) directly from your SD card without getting locked out of the Retro-Go launcher. Most useful for devices with limited 4MB flash, aswell as devices that have a lot of third party binary support. Note: The binary files need to be compatible with your actual device!
 
@@ -8,14 +8,14 @@ An application for Retro-Go that allows you to dynamically flash and boot either
 
 Normally, ESP32 Retro-Go apps launch each other by updating the OTA data partition (`otadata`) and performing a software restart. Because standard third-party ESP32 applications do not contain Retro-Go framework code, they have no built-in way to reset the boot partition back to the launcher when you exit. If you boot into a standard third-party binary, you are stuck there; even powering the console off and on will simply boot you straight back into that same app, locking you out of Retro-Go.
 
-**Retro-Go Bootstrap Flasher** solves this by combining a dynamic flasher application with a customised second-stage bootloader recovery hook. If you ever get stuck, **simply turn the physical power switch off and back on** to immediately return to your Retro-Go launcher!
+**Retro-Go App Loader** solves this by combining a dynamic flasher application with a customised second-stage bootloader recovery hook. If you ever get stuck, **simply turn the physical power switch off and back on** to immediately return to your Retro-Go launcher!
 
 ---
 
 ## Features
 
-*   💾 **Dynamic Binary & Core Flashing**: Flashes standalone ESP32 `.bin` files and dynamic emulator cores from your SD card directly to a dedicated target partition (`bootstrapped`) on the fly.
-*   ⚡ **Smart Reflash Prevention (Instant Boot)**: Remembers the path of the last flashed binary in NVS (`LastFlashedApp`). Consecutive launches on the same core bypass flashing and boot instantly in 1–2 seconds!
+*   💾 **Dynamic Binary & Core Flashing**: Flashes standalone ESP32 `.bin` files and dynamic emulator cores from your SD card directly to a dedicated target partition (`app-slot`) on the fly.
+*   ⚡ **Smart Reflash Prevention & Auto-Update Detection**: Remembers the path, size, and modification time of the last flashed binary (`LastFlashedApp`). Consecutive launches on the same unchanged core bypass flashing and boot instantly in 1–2 seconds, while replacing a `.bin` with a newer build automatically triggers a reflash.
 *   🎮 **Multi-Emulator Support on 4MB Flash**: Store emulator binaries on the SD card (e.g. `/roms/cores/snes9x.bin`, `/roms/cores/fmsx.bin`, `/roms/cores/gwenesis.bin`). The Launcher detects them, shows their console tabs, flashes the core when needed, and boots straight into your selected ROM.
 *   🛡️ **Bootloader Recovery Hook (Lockout Safe)**: Integrates a custom second-stage bootloader hook (`bootloader_after_init`) that intercepts cold boots. Power-cycling the device (hardware power switch off/on) automatically resets `otadata` and returns to the Retro-Go launcher (OTA slot 0).
 
@@ -62,15 +62,15 @@ SD Card root/
 
 ### 1. The Flashing Flow:
 1. When you select a game or application, the Launcher determines if the core needs to be flashed:
-    * **If already in `bootstrapped`**: Launcher boots directly into the game with zero flashing delay.
-    * **If not flashed**: Launcher saves target boot parameters in NVS and switches to `bootstrap`.
-2. `bootstrap` erases and flashes the core block-by-block with a graphical progress bar.
-3. Once complete, `bootstrap` sets `LastFlashedApp` and boots into the selected partition with the target ROM parameters.
+    * **If already in `app-slot`**: Launcher boots directly into the game with zero flashing delay.
+    * **If not flashed (or updated on SD)**: Launcher saves target boot parameters in global settings and switches to `app-loader`.
+2. `app-loader` validates the ESP32 binary header, then erases and flashes the core block-by-block with a graphical progress bar.
+3. Once complete, `app-loader` sets `LastFlashedApp` and boots into `app-slot` with the target ROM parameters.
 
 ### 2. The Power-Cycle Recovery Hook:
 Because third-party binaries do not contain Retro-Go library code, they cannot write to `otadata` to return you to the launcher when you exit. To solve this, we implemented a custom hook inside the second-stage bootloader at `0x1000`:
 
-*   **Software Reset**: If the reset was triggered by a software command (e.g., when `bootstrap` launches the game), the hook lets it boot into the game partition normally.
+*   **Software Reset**: If the reset was triggered by a software command (e.g., when `app-loader` launches the game), the hook lets it boot into the game partition normally.
 *   **Hardware Reset (Power Switch)**: If the device is physically powered off and on, the hook erases the `otadata` sector. The ESP32 bootloader then automatically defaults to booting OTA slot 0 (the Retro-Go `launcher`).
 
 > [!NOTE]
@@ -89,7 +89,7 @@ Because third-party binaries do not contain Retro-Go library code, they cannot w
 
 ## Limitations (What *Doesn't* Work Well)
 
-*   **Size Constraints**: The binary size is strictly limited by the `bootstrapped` partition size (default: 1.5 MB). Refer to the [Customising the Partition Size](#customising-the-partition-size) section below to adjust this limit.
+*   **Size Constraints**: The binary size is strictly limited by the `app-slot` partition size (default: 1.5 MB). Refer to the [Customising the Partition Size](#customising-the-partition-size) section below to adjust this limit.
 *   **No Soft Exit in Non-Retro-Go Third-Party Apps**: Standalone third-party apps without Retro-Go menu integration still require toggling the hardware power switch to return to the launcher. (Native Retro-Go cores exit cleanly via the in-game menu).
 *   **Hardware Conflict Risks**: Third-party binaries must be compiled for your specific hardware target pinout.
 
@@ -97,7 +97,7 @@ Because third-party binaries do not contain Retro-Go library code, they cannot w
 
 ## Customising the Partition Size
 
-By default, the `bootstrapped` partition is configured with a size of **1.5 MB** (`1572864` bytes) to ensure the standard 4MB flash layout has plenty of room for all core Retro-Go applications and emulators. 
+By default, the `app-slot` partition is configured with a size of **1.5 MB** (`1572864` bytes) to ensure the standard 4MB flash layout has plenty of room for all core Retro-Go applications and emulators. 
 
 If you need to flash larger third-party applications, you can easily increase the partition size by editing `rg_tool.py`.
 
@@ -105,21 +105,21 @@ If you need to flash larger third-party applications, you can easily increase th
 1. Open the [rg_tool.py] file in a text editor.
 2. Search for the following line:
    ```
-   args += ["0", str(ota_next_id), "1048576", "bootstrapped", "none"]
+   args += ["0", str(ota_next_id), "1572864", "app-slot", "none"]
    ```
 3. Change `"1572864"` to the decimal byte size corresponding to your desired target size:
 
 | Desired Size | Decimal Value to Use in `rg_tool.py` | Notes / Hardware Guidance |
 | :--- | :--- | :--- |
 | **1.0 MB** | `"1048576"` | Safely fits all standard 4MB flash targets with core emulators. |
-| **1.5 MB** | `"1572864"` | *(Default)* Should *just* fit standard 4MB flash targets when building firmware image (e.g., `launcher` `bootstrap` & `retro-core` only). |
-| **2.0 MB** | `"2097152"` | Extremely tight on 4MB flash; requires compiling only the absolute barebones launcher and bootstrap. |
+| **1.5 MB** | `"1572864"` | *(Default)* Should *just* fit standard 4MB flash targets when building firmware image (e.g., `launcher`, `app-loader` & `retro-core` only). |
+| **2.0 MB** | `"2097152"` | Extremely tight on 4MB flash; requires compiling only the absolute barebones launcher and app-loader. |
 | **2.5 MB** | `"2621440"` | Ideal for 8MB or 16MB flash targets. |
 | **3.0 MB** | `"3145728"` | Ideal for 8MB or 16MB flash targets. |
 | **4.0 MB** | `"4194304"` | Recommended only for 8MB or 16MB flash targets. |
 
 > [WARNING]
-> If you are using a **4MB flash** device, your total firmware image size cannot exceed 4MB (4,194,304 bytes). If you set the `bootstrapped` partition to **1.5MB** or **2.0MB**, you must compile a lightweight image to avoid partition overlap or compile errors.
+> If you are using a **4MB flash** device, your total firmware image size cannot exceed 4MB (4,194,304 bytes). If you set the `app-slot` partition to **1.5MB** or **2.0MB**, you must compile a lightweight image to avoid partition overlap or compile errors.
 
 ---
 
@@ -127,10 +127,10 @@ If you need to flash larger third-party applications, you can easily increase th
 
 ## Installation & Compilation
 
-To build a lightweight, 4MB-flash-compliant Retro-Go image containing `launcher`, `retro-core`, and `bootstrap`, run:
+To build a lightweight, 4MB-flash-compliant Retro-Go image containing `launcher`, `retro-core`, and `app-loader`, run:
 
 ```bash
-python rg_tool.py --target cyd release launcher retro-core bootstrap
+python rg_tool.py --target cyd release launcher retro-core app-loader
 ```
 
 This will produce the image file within 4MB flash.
